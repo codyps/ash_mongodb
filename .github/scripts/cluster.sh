@@ -15,7 +15,7 @@ initialize() {
     if shell_at "$port" 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  shell_at "$port" "assert.commandWorked(rs.initiate($2))"
+  shell_at "$port" "if (!rs.initiate($2).ok) quit(1)"
   timeout 90 docker exec "db-$port" mongosh --quiet --host 127.0.0.1 --port "$port" --eval 'while(!db.hello().isWritablePrimary) sleep(500)'
 }
 for port in 27101 27102 27103; do start_member "$port" election; done
@@ -34,5 +34,5 @@ for i in {1..40}; do
   if shell_at 27203 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
   sleep 1
 done
-shell_at 27203 'assert.commandWorked(sh.addShard("first/127.0.0.1:27201")); assert.commandWorked(sh.addShard("second/127.0.0.1:27202"))'
+shell_at 27203 'if (!sh.addShard("first/127.0.0.1:27201").ok || !sh.addShard("second/127.0.0.1:27202").ok) quit(1)'
 MONGODB_URL='mongodb://127.0.0.1:27203/ash_test' mix run integration/shards.exs
