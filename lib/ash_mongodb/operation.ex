@@ -27,23 +27,26 @@ defmodule AshMongoDB.Operation do
   end
 
   if Code.ensure_loaded?(OpenTelemetry.Tracer) do
-    require OpenTelemetry.Tracer
-
     defp traced(metadata, fun) do
-      OpenTelemetry.Tracer.with_span "ash_mongodb.#{metadata.operation}", %{
-        kind: :client,
-        attributes: %{
-          "db.system.name" => "mongodb",
-          "db.collection.name" => AshMongoDB.DataLayer.source(metadata.resource)
-        }
-      } do
-        result = execute(metadata, fun)
+      :otel_tracer.with_span(
+        :opentelemetry.get_application_tracer(__MODULE__),
+        "ash_mongodb.#{metadata.operation}",
+        %{
+          kind: :client,
+          attributes: %{
+            "db.system.name" => "mongodb",
+            "db.collection.name" => AshMongoDB.DataLayer.source(metadata.resource)
+          }
+        },
+        fn _ ->
+          result = execute(metadata, fun)
 
-        if match?({:error, _}, result),
-          do: OpenTelemetry.Tracer.set_status(:error, "MongoDB operation failed")
+          if match?({:error, _}, result),
+            do: OpenTelemetry.Tracer.set_status(:error, "MongoDB operation failed")
 
-        result
-      end
+          result
+        end
+      )
     end
   else
     defp traced(_, _), do: raise(ArgumentError, "install opentelemetry_api to enable tracing")

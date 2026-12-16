@@ -49,6 +49,7 @@ jobs:
           MONGODB_URL: mongodb://127.0.0.1:27019/ash_bench?replicaSet=rs0
           POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/bench
           SAMPLES: "5"
+          PROPERTIES: "32"
         run: |
           mix deps.get --check-locked
           mix run run.exs

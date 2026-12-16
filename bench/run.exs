@@ -97,6 +97,8 @@ defmodule Bench do
       ^n = Ash.count!(r)
     end
 
+    if runs = System.get_env("PROPERTIES"), do: differential(n, String.to_integer(runs))
+
     if clients = System.get_env("CLIENTS") do
       clients = String.to_integer(clients)
       true = clients in 1..min(n, 100)
@@ -107,6 +109,39 @@ defmodule Bench do
     else
       serial(n, samples)
     end
+  end
+
+  defp differential(n, runs) do
+    generator =
+      StreamData.tuple(
+        {StreamData.integer(0..9), StreamData.integer(0..n), StreamData.integer(1..25),
+         StreamData.integer(0..10), StreamData.member_of([:asc, :desc])}
+      )
+
+    {:ok, _} =
+      StreamData.check_all(generator, [initial_seed: {43, 71, 52}, max_runs: runs], fn {bucket,
+                                                                                        minimum,
+                                                                                        limit,
+                                                                                        offset,
+                                                                                        dir} =
+                                                                                         input ->
+        results =
+          for r <- @resources do
+            q = Ash.Query.filter(r, bucket == ^bucket and score >= ^minimum)
+
+            rows =
+              q
+              |> Ash.Query.sort(id: dir)
+              |> Ash.Query.offset(offset)
+              |> Ash.Query.limit(limit)
+              |> Ash.Query.load(:double)
+              |> Ash.read!()
+
+            {Ash.count!(q), Enum.map(rows, &{&1.id, &1.double})}
+          end
+
+        if length(Enum.uniq(results)) == 1, do: {:ok, input}, else: {:error, {input, results}}
+      end)
   end
 
   defp concurrent(r, op, clients, n) do
@@ -231,6 +266,19 @@ defmodule Bench do
         samples,
         fn r, _ ->
           r |> Ash.Query.filter(id in [2, 3] and exists(members, score == 993)) |> Ash.read!()
+        end,
+        fn [%{id: 3}], _ -> :ok end
+      )
+    end
+
+    if System.get_env("DEEP_JOIN") == "1" do
+      measure(
+        "deep_exists",
+        samples,
+        fn r, _ ->
+          r
+          |> Ash.Query.filter(id == 3 and exists(members, exists(members, score == 993)))
+          |> Ash.read!()
         end,
         fn [%{id: 3}], _ -> :ok end
       )
