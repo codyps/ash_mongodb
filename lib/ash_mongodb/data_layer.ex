@@ -11,6 +11,7 @@ defmodule AshMongoDB.DataLayer do
       repo: [type: :atom, required: true],
       collection: [type: :string, required: true],
       track_updates?: [type: :boolean, default: true],
+      validate_documents?: [type: :boolean, default: false],
       previous_values: [type: {:list, :atom}, default: []],
       indexes: [type: {:list, :keyword_list}, default: []]
     ]

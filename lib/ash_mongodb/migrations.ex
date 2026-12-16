@@ -3,7 +3,7 @@ defmodule AshMongoDB.Migrations do
   Versioned, reversible index migrations. Files are trusted Elixir snapshots.
   Run one migrator per database, outside transactions.
   """
-  alias AshMongoDB.{Connection, DataLayer, Schema}
+  alias AshMongoDB.{Connection, DataLayer, Schema, Validator}
   @history "__ash_index_migrations"
 
   defp dir(r, opts), do: Path.join(Keyword.get(opts, :path, "priv/ash_mongodb"), inspect(r))
@@ -26,15 +26,17 @@ defmodule AshMongoDB.Migrations do
   def generate(r, opts \\ []) do
     previous = List.last(snapshots(r, opts)) || %{version: 0, indexes: []}
     indexes = Schema.indexes(r)
+    validator = Validator.definition(r)
 
-    if previous.indexes -- indexes != [] and !opts[:allow_drop],
-      do:
-        raise(
-          ArgumentError,
-          "index replacement or removal requires --allow-drop for #{inspect(r)}"
-        )
+    if (previous.indexes -- indexes != [] or
+          (not is_nil(previous[:validator]) and is_nil(validator))) and !opts[:allow_drop],
+       do:
+         raise(
+           ArgumentError,
+           "index replacement or removal requires --allow-drop for #{inspect(r)}"
+         )
 
-    if indexes == previous.indexes do
+    if indexes == previous.indexes and validator == previous[:validator] do
       :unchanged
     else
       next = previous.version + 1
@@ -46,7 +48,13 @@ defmodule AshMongoDB.Migrations do
       path =
         Path.join(dir(r, opts), String.pad_leading(to_string(next), 6, "0") <> "_#{name}.exs")
 
-      snapshot = %{version: next, collection: DataLayer.source(r), indexes: indexes}
+      snapshot = %{
+        version: next,
+        collection: DataLayer.source(r),
+        indexes: indexes,
+        validator: validator
+      }
+
       code = inspect(snapshot, limit: :infinity, printable_limit: :infinity, charlists: :as_lists)
       contents = [Code.format_string!(code), "\n"]
 
@@ -82,7 +90,7 @@ defmodule AshMongoDB.Migrations do
            do: raise(ArgumentError, "missing or changed migration for #{inspect(r)}")
 
     pending = Enum.drop(files, length(applied))
-    plans = Enum.zip([[] | Enum.map(files, & &1.indexes)], files)
+    plans = Enum.zip([%{indexes: []} | files], files)
 
     case action do
       :status ->
@@ -92,11 +100,21 @@ defmodule AshMongoDB.Migrations do
         steps = Enum.drop(plans, length(applied))
 
         if !opts[:allow_drop] and
-             Enum.any?(steps, fn {old, file} -> old -- file.indexes != [] end),
+             Enum.any?(steps, fn {old, file} ->
+               old.indexes -- file.indexes != [] or
+                 (not is_nil(old[:validator]) and is_nil(file[:validator]))
+             end),
            do: raise(ArgumentError, "pending index removals require --allow-drop")
 
         Enum.reduce(steps, signatures(applied), fn {old, file}, owned ->
-          up(r, repo, driver, file, old, owned)
+          Validator.transition(
+            repo,
+            file.collection,
+            driver,
+            old[:validator],
+            file[:validator],
+            fn -> up(r, repo, driver, file, old.indexes, owned) end
+          )
         end)
 
         {:applied, length(pending)}
@@ -108,7 +126,15 @@ defmodule AshMongoDB.Migrations do
 
           entry ->
             {old, file} = Enum.at(plans, length(applied) - 1)
-            down(repo, driver, entry, old, file)
+
+            Validator.transition(
+              repo,
+              file.collection,
+              driver,
+              file[:validator],
+              old[:validator],
+              fn -> down(repo, driver, entry, old.indexes, file) end
+            )
         end
     end
   end

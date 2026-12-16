@@ -553,6 +553,7 @@ defmodule FastItem do
   mongodb do
     repo(TestRepo)
     collection("fast")
+    validate_documents?(true)
     track_updates?(false)
   end
 

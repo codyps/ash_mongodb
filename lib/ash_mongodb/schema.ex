@@ -78,16 +78,18 @@ defmodule AshMongoDB.Schema do
   defp scope(_, nil), do: []
 
   defp scope(r, where) do
-    case Pipeline.filter(r, Ash.Filter.parse!(r, where)) do
-      [%{"$match" => %{"$expr" => _}}] ->
-        raise ArgumentError, "partial identity requires a scalar equality"
+    r
+    |> Pipeline.filter(Ash.Filter.parse!(r, where))
+    |> Enum.map(fn
+      %{"$match" => %{"$expr" => _}} ->
+        raise ArgumentError, "partial identity requires indexable predicates"
 
-      [%{"$match" => match}] ->
-        [match]
+      %{"$match" => match} ->
+        match
 
       _ ->
         raise ArgumentError, "unsupported partial identity"
-    end
+    end)
   end
 
   @doc """

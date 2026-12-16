@@ -246,6 +246,8 @@ The adapter supports Ash's async engine. Set a driver timeout in milliseconds gl
 
 ### Generated index migrations
 
+Set `validate_documents?(true)` in the resource’s `mongodb` section to include MongoDB JSON Schema validation in generated snapshots. `AshMongoDB.Validator.definition(Resource)` shows the rules. Migrations enforce required fields, BSON types for recognized attributes and integer bounds on subsequent writes. Existing rows are not backfilled. Removing a validator requires `--allow-drop`. Applying and rolling back refuse unmanaged validators and restore the previous rules on a failed step. Index provisioning alone does not install validators.
+
 Declare additional indexes inside `mongodb do` using stored field names, for example `indexes([[name: "by_author", key: [author_id: 1, likes: -1]]])`. Identity indexes are included automatically. With `:ash_domains` configured, run
 
 ```sh

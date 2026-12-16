@@ -149,4 +149,30 @@ defmodule MigrationsTest do
     assert %{applied: 1, pending: 1} = Migrations.run(Post, :status, opts)
     Ash.create!(Post, %{likes: 1})
   end
+
+  test "validators enforce BSON types and required fields and roll back", %{opts: opts} do
+    {:created, _} = Migrations.generate(FastItem, opts)
+    assert :unchanged = Migrations.generate(FastItem, opts)
+    assert {:applied, 1} = Migrations.run(FastItem, :up, opts)
+    assert %{id: 1} = Ash.create!(FastItem, %{id: 1})
+
+    invalid = fn ->
+      Mongo.insert_one(
+        TestRepo,
+        "fast",
+        %{"_id" => 2, "value" => "invalid"},
+        Sandbox.options(TestRepo)
+      )
+    end
+
+    assert {:error, _} = invalid.()
+    assert {:rolled_back, 1} = Migrations.run(FastItem, :down, opts)
+    assert {:ok, _} = invalid.()
+    assert {:applied, 1} = Migrations.run(FastItem, :up, opts)
+    Mongo.command!(TestRepo, [collMod: "fast", validator: %{other: 3}], Sandbox.options(TestRepo))
+
+    assert_raise ArgumentError, ~r/changed collection validator/, fn ->
+      Migrations.run(FastItem, :down, opts)
+    end
+  end
 end
