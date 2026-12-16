@@ -76,6 +76,7 @@ jobs:
         run: |
           mix deps.get --check-locked
           mix test --include vector_index test/vector_index_test.exs
+          mix run bench/atlas.exs
 
   cluster:
     runs-on: ubuntu-24.04

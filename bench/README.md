@@ -84,3 +84,13 @@ The script creates a random collection, inserts a binary tree with arrays and re
 [Before](native-baseline.csv) uses adapter `441179a`. [After](native.csv) adds the scalar equality optimization. On the same MongoDB 7.0.14 host with four BEAM schedulers, the same-element count across 1,000 documents took 16.022 ms versus 2.005 ms median for width 32 and 165.015 ms versus 19.394 ms for width 512. Every document matched at its last element. These runs had no array index.
 
 At width 32 the later run took 1.069 ms median for four graph levels, 1.721 ms for five-minute buckets and 0.661 ms for direct grouped sums. The authorized grouped report took 68.335 ms. It reads projected Ash records and sends authorized values to MongoDB for aggregation. Direct grouping skips that transfer and Ash action handling. Compare only within similar environments. These MongoDB-specific workloads are separate from the three-adapter benchmark.
+
+## Atlas search
+
+From the library root on a disposable Atlas Local database, run
+
+```sh
+MIX_ENV=test MONGODB_URL='mongodb://127.0.0.1:27189/ash_vector?directConnection=true' mix run bench/atlas.exs
+```
+
+The script seeds a temporary collection with 1,000 rows, builds a text and a 16-dimensional vector index, then measures 50 samples per operation after five warmups. It verifies ten distinct matches per operation, the term in text results and the closest exact vector. Hybrid ranking includes two separate authorized reads and Elixir fusion. Timings exclude provisioning and indexing. CI prints p50 and p95 microseconds in the Atlas Local job. Set `ROWS` (at least 200) and `SAMPLES` for larger runs.

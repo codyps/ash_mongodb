@@ -74,6 +74,42 @@ defmodule AtlasTest do
              )
   end
 
+  test "synonyms, compound vector restrictions and invalid inputs" do
+    assert {:ok, [%{"$search" => %{"text" => %{"synonyms" => "words"}}} | _]} =
+             AshMongoDB.pipeline(Native.atlas(Place, :title, "g", "river", synonyms: "words"))
+
+    q =
+      Measurement
+      |> Ash.Query.filter(amount == 3)
+      |> Native.vector(:embedding, "v", [1, 2], 1, 10,
+        filter: [amount: 3],
+        prefilter_fields: [:amount]
+      )
+
+    assert {:ok, [%{"$vectorSearch" => %{"filter" => %{"$and" => [_, _]}}} | _]} =
+             AshMongoDB.pipeline(q)
+
+    assert_raise ArgumentError, fn ->
+      Native.atlas(Place, :title, "g", "river", autocomplete?: true, synonyms: "words")
+    end
+
+    assert_raise ArgumentError, fn -> Native.atlas(Place, :title, "g", "river", fuzzy: 3) end
+
+    assert_raise ArgumentError, fn ->
+      Native.atlas(AuditItem, :value, "g", "river", should: [guarded: "test"])
+    end
+
+    assert_raise ArgumentError, fn -> Atlas.hybrid!(q, q, weights: [-1, 2]) end
+
+    assert_raise ArgumentError, fn ->
+      SearchIndex.vector_definition(Measurement, :embedding, 2, quantization: :binary)
+    end
+
+    assert_raise ArgumentError, fn ->
+      Native.vector(Inventory, :tags, "v", [1], 1, 10, filter: [details: %{}])
+    end
+  end
+
   test "fusion uses actor policies on each branch" do
     for n <- [-1, 1, 2, 3], do: Ash.create!(AuditItem, %{value: n}, authorize?: false)
     a = Ash.Query.sort(AuditItem, :value)

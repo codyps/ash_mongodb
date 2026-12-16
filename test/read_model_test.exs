@@ -1,10 +1,19 @@
 defmodule ReadModelTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   alias AshMongoDB.{ReadModel, Sandbox}
 
   setup do
     :ok = Sandbox.checkout()
     %{a: Ash.create!(Author, %{name: "a", score: 3}), opts: Sandbox.options(TestRepo)}
+  end
+
+  test "Mix rebuild command resolves declared read models" do
+    assert ExUnit.CaptureIO.capture_io(fn ->
+             Mix.Tasks.AshMongodb.Rebuild.run(["SummaryView"])
+           end) =~ "rebuilt AuthorSummary"
+
+    assert [%{score: 3}] = Ash.read!(SummaryView)
+    assert_raise Mix.Error, fn -> Mix.Tasks.AshMongodb.Rebuild.run([]) end
   end
 
   test "views check drift and materializations rebuild in dependency order", %{a: a, opts: opts} do
