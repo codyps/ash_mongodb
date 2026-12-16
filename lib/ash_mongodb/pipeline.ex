@@ -4,9 +4,15 @@ defmodule AshMongoDB.Pipeline do
   alias Ash.Query.{Ref, Calculation, Aggregate, Exists, BooleanExpression, Not}
   alias Ash.Resource.Info
 
-  def build(q) do
+  def build(q), do: AshMongoDB.Temporal.with_instant(q.as_of, fn -> build_at(q) end)
+
+  defp build_at(q) do
     r = q.resource
-    p = combinations(q) ++ filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
+
+    p =
+      combinations(q) ++
+        AshMongoDB.Temporal.scope(r, q.as_of) ++
+        filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
 
     entries =
       Enum.map(q.aggregates, &{:aggregates, &1, &1}) ++
@@ -39,7 +45,7 @@ defmodule AshMongoDB.Pipeline do
         |> Enum.with_index()
         |> Enum.reduce({%{}, nil}, fn {{op, branch}, i}, {facets, left} ->
           key = "branch#{i}"
-          {stages, _} = build(branch)
+          {stages, _} = build(%{branch | as_of: q.as_of})
           right = "$" <> key <> "._id"
 
           combined =
@@ -77,11 +83,11 @@ defmodule AshMongoDB.Pipeline do
 
   # Branches retain the source row for outer filters, ordering and calculations.
   # Track membership separately so repeated rows on one side cannot fake an intersection.
-  defp union_stages(%{resource: r, combinations: [{:base, base} | rest]}, scope) do
-    {start, _} = build(base)
+  defp union_stages(%{resource: r, as_of: at, combinations: [{:base, base} | rest]}, scope) do
+    {start, _} = build(%{base | as_of: at})
 
     Enum.reduce(rest, scope ++ start, fn {op, branch}, left ->
-      {right, _} = build(branch)
+      {right, _} = build(%{branch | as_of: at})
       right = scope ++ right
       collection = DataLayer.source(r)
 
@@ -126,9 +132,20 @@ defmodule AshMongoDB.Pipeline do
     {p ++ [%{"$project" => Map.new(keys, &{&1, 1})}], extras}
   end
 
-  def lateral(q, parents, [{source, _, _, rel} | rest]) do
+  def lateral(q, parents, path),
+    do: AshMongoDB.Temporal.with_instant(q.as_of, fn -> lateral_at(q, parents, path) end)
+
+  defp lateral_at(q, parents, [{source, _, _, rel} | rest]) do
     r = source.resource
-    ids = Enum.map(parents, &Document.identity(r, &1))
+
+    parent_scope =
+      if Info.temporal?(r) do
+        ids = Enum.map(parents, &Document.dump(r, Map.take(&1, Info.primary_key(r))))
+        [%{"$match" => %{"$or" => ids}}] ++ AshMongoDB.Temporal.scope(r, q.as_of)
+      else
+        [%{"$match" => %{"_id" => %{"$in" => Enum.map(parents, &Document.identity(r, &1))}}}]
+      end
+
     {tail, extras} = read(q)
 
     hops =
@@ -158,7 +175,7 @@ defmodule AshMongoDB.Pipeline do
     {st, k} = join(r, hops, tail)
 
     p =
-      [%{"$match" => %{"_id" => %{"$in" => ids}}}] ++
+      parent_scope ++
         st ++
         [
           %{"$unwind" => "$" <> k},
@@ -826,6 +843,8 @@ defmodule AshMongoDB.Pipeline do
       else
         prefix
       end
+
+    prefix = AshMongoDB.Temporal.scope(dest, AshMongoDB.Temporal.instant()) ++ prefix
 
     conditions =
       Enum.flat_map([Info.base_filter(dest), rel.filter, extra], fn

@@ -11,6 +11,16 @@ defmodule AshMongoDB.Schema do
   def indexes(resource) do
     custom = Spark.Dsl.Extension.get_opt(resource, [:mongodb], :indexes, [])
     indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ custom
+
+    indexes =
+      if Info.temporal?(resource) do
+        period = Document.field(resource, Info.temporal_attribute(resource))
+        keys = Enum.map(Info.primary_key(resource), &{Document.field(resource, &1), 1})
+        [[name: "__ash_versions", key: keys ++ [{period <> ".lower", 1}], unique: true] | indexes]
+      else
+        indexes
+      end
+
     names = Enum.map(indexes, &Keyword.fetch!(&1, :name))
 
     unless Enum.uniq(names) == names and
@@ -45,7 +55,7 @@ defmodule AshMongoDB.Schema do
         else: id.keys
 
     keys = Enum.map(attrs, fn k -> {Document.field(r, k), 1} end)
-    index = [name: to_string(id.name), key: keys, unique: true]
+    index = [name: to_string(id.name), key: keys, unique: !Info.temporal?(r)]
 
     guards =
       for k <- id.keys, id.nils_distinct?, Info.attribute(r, k).allow_nil? do

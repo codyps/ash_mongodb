@@ -1,6 +1,7 @@
 defmodule AshMongoDB.PrepareAggregate do
   @moduledoc false
   use Ash.Resource.Preparation
+  def temporal_safe?(_), do: true
 
   # Ash 3.42 rebuilds the query for standalone aggregates. Carry the fields
   # omitted by that reconstruction through the action's data layer context.

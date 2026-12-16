@@ -183,6 +183,28 @@ end
 
 A failed condition returns a stale-record error by default. Pass `return_skipped_upsert?: true` to get the existing record. Bulk creates omit skipped rows by default. Request both `return_skipped_upsert?: true` and `return_records?: true` to include them. Simple bulk upserts with distinct scalar keys can share a driver command. Repeated keys and complex conditions use sequential handling. Simple upserts use `findAndModify`. Conditional upserts, partial identities and expression updates use a transaction to distinguish inserts, updates and skipped conflicts.
 
+## Temporal resources
+
+Add a temporal block to a resource, then use Ash's `as_of` option for historical reads and writes.
+
+```elixir
+temporal do
+  strategy :context
+  attribute :valid_at
+end
+```
+
+```elixir
+original = Ash.create!(Price, %{sku: "A", price: 10}, as_of: start)
+Ash.update!(original, %{price: 12}, as_of: change)
+Ash.get!(Price, original.id, as_of: start)
+Ash.update!(original, %{price: 11}, as_of: %Ash.Range{lower: start, upper: change})
+```
+
+The adapter keeps one physical document per version. The Ash primary key is a normal field and MongoDB generates a separate `_id`. Use a new collection or explicitly migrate existing data before enabling this on a resource. Validity periods include the start and exclude the end. An instant update preserves later versions. A bounded correction or deletion splits the affected periods. An upsert must match at most one version. See [the historical read and write tests](test/temporal_test.exs).
+
+Use generated indexes for version lookup. MongoDB unique indexes cannot enforce non-overlapping periods by themselves. The adapter checks overlaps transactionally and serializes competing claims with a counter per distinct key in `__ash_temporal_guards`. Writes outside the adapter bypass those checks. Temporal batches process each version inside the transaction and cost more than in-place updates.
+
 ## Tenants, repositories and timeouts
 
 ```elixir

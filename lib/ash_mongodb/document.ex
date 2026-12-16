@@ -5,7 +5,7 @@ defmodule AshMongoDB.Document do
   def field(r, name) do
     a = Info.attribute(r, name) || raise ArgumentError, "unknown attribute #{inspect(name)}"
 
-    if a.primary_key? and Info.primary_key(r) == [a.name],
+    if a.primary_key? and Info.primary_key(r) == [a.name] and not Info.temporal?(r),
       do: "_id",
       else: to_string(a.source || a.name)
   end

@@ -11,6 +11,8 @@ defmodule TestDomain do
     resource(ArchivedAuthor)
     resource(AuditItem)
     resource(Measurement)
+    resource(VersionedPrice)
+    resource(CatalogItem)
   end
 end
 
@@ -458,5 +460,69 @@ defmodule Measurement do
   actions do
     default_accept(:*)
     defaults([:read, :create, :update, :destroy])
+  end
+end
+
+defmodule VersionedPrice do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("versioned_prices")
+  end
+
+  temporal do
+    strategy(:context)
+    attribute(:valid_at)
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:sku, :string, public?: true, allow_nil?: false)
+    attribute(:price, :integer, public?: true)
+  end
+
+  identities do
+    identity(:unique_sku, [:sku])
+  end
+
+  actions do
+    default_accept([:sku, :price])
+    defaults([:read, :create, :update, :destroy])
+
+    update :bump do
+      change(atomic_update(:price, expr(price + 1)))
+    end
+  end
+end
+
+defmodule CatalogItem do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("catalog_items")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:sku, :string, public?: true)
+  end
+
+  relationships do
+    has_many :prices, VersionedPrice do
+      temporal_keys({nil, :valid_at})
+      source_attribute(:sku)
+      destination_attribute(:sku)
+    end
+  end
+
+  aggregates do
+    sum(:total, :prices, :price)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read])
   end
 end

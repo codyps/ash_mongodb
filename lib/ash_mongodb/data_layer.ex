@@ -1,7 +1,7 @@
 defmodule AshMongoDB.DataLayer do
   @moduledoc "Ash data layer for resources stored in a MongoDB replica set."
   @behaviour Ash.DataLayer
-  alias AshMongoDB.{Pipeline, Document, Connection, Operation, WriteResult}
+  alias AshMongoDB.{Pipeline, Document, Connection, Operation, WriteResult, Temporal}
   alias Ash.Resource.Info
   alias Ash.Actions.Helpers.Bulk
 
@@ -60,7 +60,7 @@ defmodule AshMongoDB.DataLayer do
 
   def can?(_, feature),
     do:
-      feature in ~w(composite_types calculate through_relationship update_many action_select multitenancy select distinct distinct_sort async_engine timeout bulk_upsert_return_skipped composite_primary_key read create update destroy upsert bulk_create update_query destroy_query changeset_filter required_error expr_error transact filter boolean_filter sort limit offset nested_expressions aggregate_filter aggregate_sort expression_calculation expression_calculation_sort)a
+      feature in ~w(temporal composite_types calculate through_relationship update_many action_select multitenancy select distinct distinct_sort async_engine timeout bulk_upsert_return_skipped composite_primary_key read create update destroy upsert bulk_create update_query destroy_query changeset_filter required_error expr_error transact filter boolean_filter sort limit offset nested_expressions aggregate_filter aggregate_sort expression_calculation expression_calculation_sort)a
 
   def resource_to_query(r, domain),
     do: %{
@@ -75,6 +75,7 @@ defmodule AshMongoDB.DataLayer do
       distinct: [],
       distinct_sort: [],
       tenant: nil,
+      as_of: nil,
       timeout: nil,
       sort: [],
       limit: nil,
@@ -100,6 +101,7 @@ defmodule AshMongoDB.DataLayer do
   def lock(q, :for_update, _), do: {:ok, %{q | lock: :for_update}}
   def lock(_, _, _), do: {:error, ArgumentError.exception("unsupported MongoDB lock")}
 
+  def set_as_of(_, q, at), do: {:ok, %{q | as_of: at}}
   def set_tenant(_, q, tenant), do: {:ok, %{q | tenant: tenant}}
   def select(q, s, _), do: {:ok, %{q | select: s}}
   def distinct(q, d, _), do: {:ok, %{q | distinct: d}}
@@ -111,6 +113,7 @@ defmodule AshMongoDB.DataLayer do
        %{
          q
          | tenant: Ash.ToTenant.to_tenant(get_in(ctx, [:private, :tenant]), q.resource),
+           as_of: get_in(ctx, [:private, :as_of]),
            lock_context: get_in(ctx, [:data_layer, :mongo_lock]),
            aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),
            timeout: get_in(ctx, [:data_layer, :timeout]) || (ctx[:action] && ctx.action.timeout)
@@ -126,7 +129,8 @@ defmodule AshMongoDB.DataLayer do
   def add_aggregate(q, a, _), do: {:ok, %{q | aggregates: [a | q.aggregates]}}
   def add_calculations(q, c, _), do: {:ok, %{q | calculations: q.calculations ++ c}}
 
-  defp fetch(r, p, scope) do
+  @doc false
+  def fetch(r, p, scope) do
     case Mongo.aggregate(repo(r), source(r), p, opts(r, scope)) do
       {:error, e} ->
         {:error, e}
@@ -196,7 +200,11 @@ defmodule AshMongoDB.DataLayer do
     marker = "__ash_lock_" <> Base.encode16(:crypto.strong_rand_bytes(12))
 
     docs
-    |> Enum.map(&Document.identity(r, Document.primary_key(r, &1)))
+    |> Enum.map(fn doc ->
+      if Info.temporal?(r),
+        do: doc["_id"],
+        else: Document.identity(r, Document.primary_key(r, doc))
+    end)
     |> Enum.uniq()
     |> Enum.chunk_every(1000)
     |> Enum.each(fn ids ->
@@ -232,7 +240,7 @@ defmodule AshMongoDB.DataLayer do
     Operation.run(r, :aggregate, fn ->
       with {:ok, query} <- aggregate_query(q) do
         {p, _} = Pipeline.build(query)
-        aggregate_results(r, query, p, aggs)
+        Temporal.with_instant(query.as_of, fn -> aggregate_results(r, query, p, aggs) end)
       end
     end)
   end
@@ -371,8 +379,12 @@ defmodule AshMongoDB.DataLayer do
   end
 
   defp insert(r, d, c, op) do
-    with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
-         do: {:ok, WriteResult.load(r, op, nil, d, c)}
+    if Info.temporal?(r) do
+      atomic(r, fn -> Temporal.insert(r, c, d, op) end)
+    else
+      with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
+           do: {:ok, WriteResult.load(r, op, nil, d, c)}
+    end
   end
 
   def upsert(r, c, keys, identity \\ nil) do
@@ -400,7 +412,8 @@ defmodule AshMongoDB.DataLayer do
             ) ->
           insert(r, d, c, :upsert)
 
-        not is_nil(c.filter) or c.atomics != [] or not is_nil(identity && identity.where) ->
+        Info.temporal?(r) or not is_nil(c.filter) or c.atomics != [] or
+            not is_nil(identity && identity.where) ->
           atomic(r, fn -> conflict_upsert(r, c, keys, d, match, identity && identity.where) end)
 
         true ->
@@ -422,6 +435,7 @@ defmodule AshMongoDB.DataLayer do
 
     p =
       [%{"$match" => match}] ++
+        Temporal.scope(r, c.as_of) ++
         scope ++ [%{"$limit" => 2}] ++ steps ++ [%{"$set" => %{"__ash_apply" => value}}]
 
     with {:ok, docs} <- fetch(r, p, c) do
@@ -440,11 +454,23 @@ defmodule AshMongoDB.DataLayer do
 
           # Compare the stored result of atomic expressions, including expressions
           # that evaluate back to their original value. Ignore lookup scratch fields.
-          with {:ok, res} <- modify(r, changeset, selector(r, changeset)) do
-            if res.value do
-              {:ok, WriteResult.load(r, :upsert, doc, res.value, c)}
-            else
-              stale(r, changeset)
+          if Info.temporal?(r) do
+            with {:ok, [row]} <-
+                   Temporal.mutate(
+                     r,
+                     changeset,
+                     [%{"$match" => %{"_id" => doc["_id"]}}],
+                     :upsert,
+                     changes(r, changeset)
+                   ),
+                 do: {:ok, row}
+          else
+            with {:ok, res} <- modify(r, changeset, selector(r, changeset)) do
+              if res.value do
+                {:ok, WriteResult.load(r, :upsert, doc, res.value, c)}
+              else
+                stale(r, changeset)
+              end
             end
           end
 
@@ -541,7 +567,7 @@ defmodule AshMongoDB.DataLayer do
     fields = Enum.map(keys, &Document.field(r, &1))
 
     simple =
-      keys != [] && !(identity && identity.where) &&
+      !Info.temporal?(r) && keys != [] && !(identity && identity.where) &&
         Enum.all?(cs, fn c ->
           is_nil(c.filter) and c.atomics == [] and c.create_atomics == [] and
             Enum.all?(keys, fn key ->
@@ -583,20 +609,28 @@ defmodule AshMongoDB.DataLayer do
       end
     else
       # Repeated keys and guarded expressions must observe earlier writes.
-      Enum.reduce_while(cs, {:ok, []}, fn c, {:ok, acc} ->
-        case upsert(r, c, keys, identity) do
-          {:ok, v} -> {:cont, {:ok, [v | acc]}}
-          err -> {:halt, err}
-        end
-      end)
-      |> case do
-        {:ok, vs} -> {:ok, Enum.reverse(vs)}
-        err -> err
-      end
+      ordered(cs, &upsert(r, &1, keys, identity))
     end
   end
 
   defp create_batch(r, cs, o) do
+    if Info.temporal?(r), do: ordered(cs, &create(r, &1)), else: insert_batch(r, cs, o)
+  end
+
+  defp ordered(cs, fun) do
+    Enum.reduce_while(cs, {:ok, []}, fn c, {:ok, acc} ->
+      case fun.(c) do
+        {:ok, row} -> {:cont, {:ok, [row | acc]}}
+        err -> {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, rows} -> {:ok, Enum.reverse(rows)}
+      err -> err
+    end
+  end
+
+  defp insert_batch(r, cs, o) do
     docs = Enum.map(cs, &document(r, &1))
 
     with {:ok, _} <- Mongo.insert_many(repo(r), source(r), docs, opts(r, hd(cs))) do
@@ -638,7 +672,11 @@ defmodule AshMongoDB.DataLayer do
 
   # Ash groups inputs by their shared guard and atomic expressions. Resolve
   # guarded targets in the transaction before changing any guard fields.
-  defp update_batch(r, [c | _] = cs, o) do
+  defp update_batch(r, cs, o) do
+    if Info.temporal?(r), do: ordered(cs, &update(r, &1)), else: update_documents(r, cs, o)
+  end
+
+  defp update_documents(r, [c | _] = cs, o) do
     ids = Enum.map(cs, &Document.identity(r, &1.data))
     selection = Map.put(tenant_filter(c), "_id", %{"$in" => ids})
 
@@ -725,19 +763,41 @@ defmodule AshMongoDB.DataLayer do
     [%{"$set" => fields}]
   end
 
-  def update(r, c) do
-    Operation.run(r, :update, fn ->
-      with {:ok, row} <- update_returning(r, c, selector(r, c)) do
-        if row, do: {:ok, row}, else: stale(r, c)
-      end
-    end)
+  def update(r, c), do: Operation.run(r, :update, fn -> single(:update, r, c) end)
+  def destroy(r, c), do: Operation.run(r, :destroy, fn -> single(:destroy, r, c) end)
+
+  defp single(kind, r, c) do
+    cond do
+      Info.temporal?(r) ->
+        match =
+          Map.merge(tenant_filter(c), Document.dump(r, Map.take(c.data, Info.primary_key(r))))
+
+        p = [%{"$match" => match}] ++ Temporal.scope(r, c.as_of) ++ Pipeline.filter(r, c.filter)
+
+        atomic(r, fn ->
+          with {:ok, rows} <- temporal_rows(kind, r, c, p) do
+            cond do
+              rows == [] -> stale(r, c)
+              kind == :destroy -> :ok
+              true -> {:ok, hd(rows)}
+            end
+          end
+        end)
+
+      kind == :update ->
+        with {:ok, row} <- update_returning(r, c, selector(r, c)),
+             do: if(row, do: {:ok, row}, else: stale(r, c))
+
+      true ->
+        with {:ok, d} <-
+               Mongo.find_one_and_delete(repo(r), source(r), selector(r, c), opts(r, c)),
+             do: if(d, do: :ok, else: stale(r, c))
+    end
   end
 
-  def destroy(r, c) do
-    Operation.run(r, :destroy, fn ->
-      with {:ok, d} <- Mongo.find_one_and_delete(repo(r), source(r), selector(r, c), opts(r, c)),
-           do: if(d, do: :ok, else: stale(r, c))
-    end)
+  defp temporal_rows(kind, r, c, p) do
+    changes = if kind == :destroy, do: [], else: changes(r, c)
+    Temporal.mutate(r, c, p, kind, changes)
   end
 
   defp stale(r, c),
@@ -749,11 +809,29 @@ defmodule AshMongoDB.DataLayer do
   def destroy_query(q, c, r, o),
     do: Operation.run(r, :destroy_query, fn -> write_query(:destroy, q, c, r, o) end)
 
-  defp write_query(kind, %{combinations: [_ | _]} = q, c, r, o) do
-    atomic(r, fn -> do_write_query(kind, q, c, r, o) end)
-  end
+  defp write_query(kind, q, c, r, o) do
+    cond do
+      Info.temporal?(r) ->
+        atomic(r, fn ->
+          c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
+          at = c.as_of || q.as_of || DateTime.utc_now()
+          {p, _} = Pipeline.build(merge_filter(%{q | as_of: at}, c.filter))
 
-  defp write_query(kind, q, c, r, o), do: do_write_query(kind, q, c, r, o)
+          with {:ok, rows} <-
+                 temporal_rows(kind, r, %{c | as_of: at}, [%{"$match" => tenant_filter(c)} | p]) do
+            if o[:return_records?],
+              do: {:ok, Enum.map(rows, &Bulk.put_metadata(&1, c))},
+              else: :ok
+          end
+        end)
+
+      q.combinations != [] ->
+        atomic(r, fn -> do_write_query(kind, q, c, r, o) end)
+
+      true ->
+        do_write_query(kind, q, c, r, o)
+    end
+  end
 
   defp do_write_query(kind, q, c, r, o) do
     c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
