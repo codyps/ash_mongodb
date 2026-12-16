@@ -7,6 +7,7 @@ defmodule AshMongoDB.Migrations do
 
   See [MongoDB indexes](https://www.mongodb.com/docs/manual/core/indexes/).
   """
+  @typedoc "Counts of applied and pending versions plus missing or altered indexes and any validator drift."
   @type status :: %{
           applied: non_neg_integer(),
           pending: non_neg_integer(),

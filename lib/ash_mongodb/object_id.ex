@@ -8,6 +8,7 @@ defmodule AshMongoDB.ObjectId do
 
   See [MongoDB BSON types](https://www.mongodb.com/docs/manual/reference/bson-types/).
   """
+  @typedoc "A 12-byte BSON identifier. Convert it with `BSON.ObjectId.encode!/1` for display."
   @type t :: BSON.ObjectId.t()
 
   use Ash.Type

@@ -7,7 +7,9 @@ defmodule AshMongoDB.Schema do
 
   See [MongoDB unique indexes](https://www.mongodb.com/docs/manual/core/index-unique/).
   """
+  @typedoc "A transaction callback that receives the resolved topology and scoped driver options. Return `:ok` to commit."
   @type migration :: (GenServer.server(), keyword() -> :ok | {:error, term()})
+  @typedoc "Distinguishes a newly committed migration from a version recorded on an earlier run."
   @type migration_result :: AshMongoDB.result(:applied | :already_applied)
 
   alias AshMongoDB.{DataLayer, Document, Pipeline, Sandbox}

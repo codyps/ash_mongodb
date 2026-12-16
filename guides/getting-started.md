@@ -90,6 +90,11 @@ The script prints a write result with `outcome: :unchanged`. The second create
 matches the unique SKU and writes the same tags. The final read checks the
 stored value. The checkout is released even if an assertion fails.
 
+If Mix warns that the `Inspect` protocol has already been consolidated, the
+script defined `Shop.Item` after Mix compiled the project. The assertions still
+run. Defining the resource in `lib/` as described below lets Mix compile its
+custom inspection code along with the application.
+
 ## Use it in an application
 
 Move the domain and resource into `lib/`. Register the domain with

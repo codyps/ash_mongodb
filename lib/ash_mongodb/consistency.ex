@@ -12,6 +12,7 @@ defmodule AshMongoDB.Consistency do
 
   @typedoc "Acknowledged write settings. The server timeout is in milliseconds."
   @type write_concern :: [w: :majority | pos_integer(), j: boolean(), wtimeout: non_neg_integer()]
+  @typedoc "The overall timeout and commit timeout are in milliseconds. Retries use a separate budget in seconds."
   @type snapshot_options :: [
           tenant: term(),
           timeout: timeout(),

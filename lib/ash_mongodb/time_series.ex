@@ -6,6 +6,7 @@ defmodule AshMongoDB.TimeSeries do
 
   See [MongoDB $densify](https://www.mongodb.com/docs/manual/reference/operator/aggregation/densify/).
   """
+  @typedoc "UTC calendar unit used to group timestamps. Combine with `:step` for wider buckets."
   @type unit ::
           :millisecond | :second | :minute | :hour | :day | :week | :month | :quarter | :year
 

@@ -6,6 +6,7 @@ defmodule AshMongoDB.Geometry do
 
   See [MongoDB geospatial queries](https://www.mongodb.com/docs/manual/geospatial-queries/).
   """
+  @typedoc "String-keyed GeoJSON with a type and either coordinates or child geometries."
   @type t :: %{required(String.t()) => String.t() | list()}
 
   use Ash.Type

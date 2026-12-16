@@ -6,7 +6,9 @@ defmodule AshMongoDB.SearchIndex do
 
   See [MongoDB Search](https://www.mongodb.com/docs/atlas/atlas-search/).
   """
+  @typedoc "Use `:search` for Atlas text indexes and `:vectorSearch` for vector indexes."
   @type kind :: :search | :vectorSearch
+  @typedoc "The proposed change after comparing live, expected and desired search definitions."
   @type action :: :create | :drop | :update | :unchanged
 
   alias AshMongoDB.{DataLayer, Connection}

@@ -6,7 +6,9 @@ defmodule AshMongoDB.Sharding do
 
   See [MongoDB shard keys](https://www.mongodb.com/docs/manual/core/sharding-shard-key/).
   """
+  @typedoc "Ordered pairs of stored field names and MongoDB key patterns, either ascending or hashed."
   @type key :: [{String.t(), 1 | String.t()}]
+  @typedoc "The live collection state. Drift includes the ordered key observed on the cluster."
   @type status :: :unsharded | :current | {:drift, key()} | {:error, term()}
 
   alias AshMongoDB.{DataLayer, Connection, Document, Schema, Migrations}

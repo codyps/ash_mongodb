@@ -9,6 +9,10 @@ defmodule AshMongoDB.DocumentationTest do
       assert is_map(module_doc), "Missing module docs for #{inspect(module)}"
       {:ok, specs} = Code.Typespec.fetch_specs(module)
 
+      for {{:type, name, arity}, _, _, doc, _} <- entries, doc != :hidden do
+        assert is_map(doc), "Missing typedoc for #{inspect(module)}.#{name}/#{arity}"
+      end
+
       functions = Map.new(specs)
 
       for {{:function, name, arity}, _, _, doc, _} <- entries,

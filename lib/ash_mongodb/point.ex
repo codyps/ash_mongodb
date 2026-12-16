@@ -8,6 +8,7 @@ defmodule AshMongoDB.Point do
 
   See [MongoDB geospatial queries](https://www.mongodb.com/docs/manual/geospatial-queries/).
   """
+  @typedoc "GeoJSON Point containing a longitude and latitude pair under the coordinates key."
   @type t :: %{required(String.t()) => String.t() | [number()]}
 
   use Ash.Type

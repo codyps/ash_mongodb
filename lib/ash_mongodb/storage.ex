@@ -6,7 +6,9 @@ defmodule AshMongoDB.Storage do
 
   See [MongoDB time series collections](https://www.mongodb.com/docs/manual/core/timeseries-collections/).
   """
+  @typedoc "A claimed record, its ownership token and the expiry according to server time."
   @type lease :: %{record: Ash.Resource.Record.t(), token: String.t(), expires_at: DateTime.t()}
+  @typedoc "A lost lease means the token expired or another worker took ownership. Stop processing that job."
   @type lease_result :: :ok | :lost | {:error, term()}
 
   alias AshMongoDB.{DataLayer, Connection, Document}

@@ -10,7 +10,9 @@ defmodule AshMongoDB.Native do
 
   @typedoc "Longitude first, latitude second, in degrees."
   @type point :: {number(), number()}
+  @typedoc "Required starting primary key in `:from`, optional depth limit and attribute equalities that restrict each hop."
   @type traversal :: [from: term(), max_depth: pos_integer(), filter: keyword()]
+  @typedoc "Ranking, offset, numeric or time-based calculation performed within each partition."
   @type window_kind ::
           :rank
           | :dense_rank
@@ -24,6 +26,7 @@ defmodule AshMongoDB.Native do
           | :stddev
           | :derivative
           | :integral
+  @typedoc "Driver controls for Ash reads. Use the index name as the hint and a positive cursor batch size."
   @type read_options :: [
           hint: String.t(),
           batch_size: pos_integer(),
