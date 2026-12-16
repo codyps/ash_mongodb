@@ -14,7 +14,7 @@ defmodule AshMongoDB.MixProject do
       elixir: "~> 1.18",
       deps: [
         {:simple_sat, "~> 0.1.1", only: :test},
-        {:telemetry, "~> 1.2"},
+        {:telemetry, "~> 1.3"},
         {:ash, "~> 3.42.1"},
         {:mongodb_driver, "~> 1.6.4"}
       ]

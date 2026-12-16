@@ -325,7 +325,7 @@ defmodule AshMongoDB.DataLayer do
       true ->
         Mongo.transaction(
           repo(r),
-          fn ->
+          Operation.transaction_callback(r, fn ->
             Process.put(__MODULE__, repo(r))
 
             try do
@@ -335,7 +335,7 @@ defmodule AshMongoDB.DataLayer do
             after
               Process.delete(__MODULE__)
             end
-          end,
+          end),
           transaction_retry_timeout_s: retries
         )
     end
@@ -785,6 +785,7 @@ defmodule AshMongoDB.DataLayer do
   end
 
   # Literal assignments can reconstruct the post-image from a single findAndModify.
+  @guard_retries 32
   defp update_returning(r, %{atomics: []} = c, match) do
     with {:ok, res} <-
            Mongo.find_one_and_update(
@@ -805,7 +806,7 @@ defmodule AshMongoDB.DataLayer do
 
   defp update_returning(r, c, match) do
     [%{"$set" => fields}] = changes(r, c)
-    update_expression(r, c, match, Map.keys(fields), 32)
+    update_expression(r, c, match, Map.keys(fields), @guard_retries)
   end
 
   # MongoDB returns only one image. Guard the pre-read of expression targets
@@ -853,6 +854,7 @@ defmodule AshMongoDB.DataLayer do
               {:ok, nil}
 
             left > 0 ->
+              Operation.retry(r, :guard, @guard_retries - left + 2, 0)
               update_expression(r, c, match, keys, left - 1)
 
             true ->

@@ -114,6 +114,29 @@ MongoDB duplicate key errors (11000) map to Ash validation errors. A primary key
 
 Subscribe to `[:ash_mongodb, :operation, :stop]` with `:telemetry.attach/4`. The duration is in native time units. Metadata includes `:resource`, `:operation` and `:status` (`:ok` or `:error`). The span also emits `:start` and `:exception` events. Bulk operations can contain nested spans. Avoid summing their durations.
 
+Write spans add counts for observed outcomes such as `:inserted` and `:unchanged` to stop measurements. Missing counts can indicate that records were not requested. MongoDB error 112 contributes to `:write_conflicts`. Subscribe to `[:ash_mongodb, :write, :retry]` for retries of a transaction callback or an atomic update guard. Metadata gives the resource and kind (`:transaction` or `:guard`). Measurements give the new attempt number (starting at 2) and the previous attempt's write conflict count. These events omit field names and values.
+
+## Inspecting a write
+
+```elixir
+result = AshMongoDB.write_result(record)
+AshMongoDB.outcome(record)          # :inserted, :updated, :unchanged, :skipped or :deleted
+AshMongoDB.changed?(record)         # true for inserts, changes and deletes
+AshMongoDB.changed?(record, :score) # nil if hidden or unknown
+
+# With return_records?: true
+AshMongoDB.bulk_summary(bulk_result)
+# %{inserted: 1, updated: 2, unchanged: 3, skipped: 0, deleted: 0, failed: 0}
+```
+
+`%AshMongoDB.WriteResult{}` includes the operation, outcome, change flag, changed fields, per-document matched, modified and deleted counts, and acknowledgement. An insert has zero matches and modifications. Its `inserted_id` is the visible Ash primary key, a map for composite keys. A skipped upsert has one match, zero modifications and `skip_reason: :condition_not_met`. Use `input_index` when Ash supplies a bulk input position. The summary counts only returned records, plus Ash's error count. Outcome totals are `nil` when records are unavailable.
+
+Previous values are disabled by default. Add `previous_values([:score])` inside the resource's `mongodb` block to capture old values of changed attributes. Only allowlist values safe for callers to see. Both field lists and previous values exclude sensitive, nonpublic and policy-protected attributes. A change to a hidden field still affects the overall outcome. Inserts and deletes count visible stored fields as added or removed. Request `return_destroyed?: true` for a single destroy. When Ash reuses the input after a destroy, field details are unavailable.
+
+These results describe the last data-layer write on the returned record. Fresh reads have no write result. If Ash skips an action's data-layer call entirely, the input may retain its prior result. Acknowledgement does not guarantee a later outer transaction commit.
+
+Literal updates reconstruct the result from MongoDB's pre-image. Returning a computed single-record update requires a read of its target fields. Outside transactions the write checks those fields and retries a missed guard up to 32 times. Returning multi-record updates keeps before and after documents in the transaction, so bound batch sizes for large documents.
+
 ## Did the upsert change anything?
 
 Read `AshMongoDB.upsert_changed?/1` on the record returned by the write. The data layer sets `Ash.Resource.get_metadata(record, :upsert_changed?)` on that result. It keeps Ash's existing `:upsert_action` and `:upsert_skipped` metadata.

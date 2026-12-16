@@ -9,8 +9,49 @@ defmodule AshMongoDB.Operation do
     :telemetry.span([:ash_mongodb, :operation], metadata, fn ->
       result = translate(fun.(), r)
       status = if match?({:error, _}, result), do: :error, else: :ok
-      {result, Map.put(metadata, :status, status)}
+      measures = measurements(op, result)
+      {result, measures, Map.put(metadata, :status, status)}
     end)
+  end
+
+  defp measurements(_, {:error, %Mongo.Error{code: 112}}), do: %{write_conflicts: 1}
+
+  defp measurements(_, {:error, %Mongo.WriteError{write_errors: errors}}),
+    do: %{write_conflicts: Enum.count(errors, &match?(%{"code" => 112}, &1))}
+
+  defp measurements(:destroy, :ok), do: %{deleted: 1}
+
+  defp measurements(op, {:ok, rows})
+       when op in [:bulk_create, :update_many, :update_query, :destroy_query] and is_list(rows) do
+    Enum.frequencies_by(rows, &AshMongoDB.outcome/1)
+  end
+
+  defp measurements(op, {:ok, row}) when op in [:create, :update, :upsert] and is_struct(row) do
+    %{AshMongoDB.outcome(row) => 1}
+  end
+
+  defp measurements(_, _), do: %{}
+
+  # Mongo may invoke this callback again on a transient error. Only emit
+  # a retry if another attempt actually starts.
+  def transaction_callback(r, fun) do
+    counter = :atomics.new(2, [])
+
+    fn ->
+      attempt = :atomics.add_get(counter, 1, 1)
+      if attempt > 1, do: retry(r, :transaction, attempt, :atomics.get(counter, 2))
+      result = fun.()
+      :atomics.put(counter, 2, Map.get(measurements(:transaction, result), :write_conflicts, 0))
+      result
+    end
+  end
+
+  def retry(r, kind, attempt, conflicts) do
+    :telemetry.execute(
+      [:ash_mongodb, :write, :retry],
+      %{attempt: attempt, write_conflicts: conflicts},
+      %{resource: r, kind: kind}
+    )
   end
 
   defp translate(

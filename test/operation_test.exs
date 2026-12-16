@@ -65,4 +65,41 @@ defmodule OperationTest do
     assert {:error, _} = Ash.create(Author, %{name: "x"})
     assert_received {_, %{operation: :create, status: :error}}
   end
+
+  test "write observations report outcomes and retry attempts without document contents" do
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach_many(
+        handler,
+        [[:ash_mongodb, :operation, :stop], [:ash_mongodb, :write, :retry]],
+        &__MODULE__.handle_event/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    Ash.create!(Author, %{name: "private"})
+    assert_received {%{inserted: 1}, %{operation: :create}}
+
+    Ash.bulk_create!([%{name: "private", score: 0}, %{name: "other", score: 2}], Author, :create,
+      upsert?: true,
+      upsert_identity: :unique_name,
+      upsert_fields: [:score],
+      return_records?: true
+    )
+
+    assert_received {%{inserted: 1, unchanged: 1} = measures,
+                     %{operation: :bulk_create} = metadata}
+
+    refute inspect({measures, metadata}) =~ "private"
+
+    alias AshMongoDB.Operation
+    conflict = {:error, %Mongo.Error{code: 112, message: "private"}}
+    callback = Operation.transaction_callback(Author, fn -> conflict end)
+    assert ^conflict = callback.()
+    refute_received {_, %{kind: :transaction}}
+    assert ^conflict = Operation.run(Author, :update, callback)
+    assert_received {%{attempt: 2, write_conflicts: 1}, %{kind: :transaction, resource: Author}}
+    assert_received {%{write_conflicts: 1}, %{operation: :update, status: :error}}
+  end
 end
