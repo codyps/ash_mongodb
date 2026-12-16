@@ -1,0 +1,16 @@
+operation,adapter,samples,p50_us,p95_us,ops_per_second
+get,MongoDB,200,882,1213,1147
+get,Postgres,200,342,515,2812
+get,ETS,200,12193,13863,80
+page,MongoDB,200,1233,1696,794
+page,Postgres,200,477,1162,1815
+page,ETS,200,12032,12609,83
+count,MongoDB,200,1119,1797,840
+count,Postgres,200,467,769,1936
+count,ETS,200,11943,12532,83
+increment,MongoDB,200,1881,2857,513
+increment,Postgres,200,1015,1394,933
+increment,ETS,200,12018,12359,83
+bulk25,MongoDB,200,2227,3155,421
+bulk25,Postgres,200,990,1209,921
+bulk25,ETS,200,309,322,3233

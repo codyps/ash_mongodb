@@ -3,3 +3,6 @@
 /cover/
 /doc/
 erl_crash.dump
+
+/bench/deps/
+/bench/_build/

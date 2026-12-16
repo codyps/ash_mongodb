@@ -176,3 +176,7 @@ Copyright © 2026 ash_mongodb contributors
 Licensed under the Open Software License version 3.0
 
 See [LICENSE](LICENSE) (SPDX identifier `OSL-3.0`).
+
+## Performance
+
+See the [reproducible benchmarks](bench/README.md) for AshPostgres and Ash ETS comparisons.
