@@ -7,7 +7,13 @@ defmodule AshMongoDB do
   Call after building the combination and before Ash.count/2, Ash.sum/3 or
   Ash.aggregate/3. The outer query still runs through Ash aggregate actions.
   """
-  def for_aggregate(%Ash.Query{combination_of: []} = query), do: query
+  def for_aggregate(%Ash.Query{combination_of: []} = query) do
+    if get_in(query.context, [:data_layer, :mongo_aggregate_branches]) do
+      Ash.Query.set_context(query, %{data_layer: %{mongo_aggregate_branches: nil}})
+    else
+      query
+    end
+  end
 
   def for_aggregate(%Ash.Query{} = query) do
     Ash.Query.set_context(query, %{data_layer: %{mongo_aggregate_branches: query.combination_of}})

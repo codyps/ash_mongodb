@@ -13,7 +13,9 @@ defmodule AshMongoDB.DataLayer do
       indexes: [type: {:list, :keyword_list}, default: []]
     ]
   }
-  use Spark.Dsl.Extension, sections: [@mongo]
+  use Spark.Dsl.Extension,
+    sections: [@mongo],
+    transformers: [AshMongoDB.InstallAggregatePreparation]
 
   def codegen(args), do: Mix.Tasks.AshMongodb.GenerateMigrations.run(args)
   def migrate(args), do: Mix.Tasks.AshMongodb.Migrate.run(args)

@@ -29,6 +29,12 @@ defmodule CombinationTest do
       query = combined(branches)
       assert Enum.map(Ash.read!(query), & &1.score) == scores
 
+      assert Ash.count!(query) == length(scores)
+      assert Ash.sum!(query, :score) == Enum.sum(scores)
+
+      assert Ash.aggregate!(query, [{:rows, :count}, {:total, :sum, field: :score}]) ==
+               %{rows: length(scores), total: Enum.sum(scores)}
+
       assert AshMongoDB.count!(query) == length(scores)
 
       assert AshMongoDB.aggregate!(query, [{:total, :sum, field: :score}, {:rows, :count}]) ==
@@ -55,11 +61,37 @@ defmodule CombinationTest do
       |> Ash.Query.offset(1)
       |> Ash.Query.limit(2)
 
+    assert {:ok, 2} = Ash.count(q)
+    assert 5 == Ash.sum!(q, :score)
     assert {:ok, 2} = AshMongoDB.count(q)
     assert {:ok, %{total: 5}} = AshMongoDB.aggregate(q, {:total, :sum, field: :score})
     assert 5 == q |> AshMongoDB.for_aggregate() |> Ash.sum!(:score)
     assert AshMongoDB.count!(Author) == 4
     assert 0 == AshMongoDB.count!(combined([C.intersect(filter: expr(score > 3))]))
+  end
+
+  test "read preparations can build branches before aggregate dispatch" do
+    q = Ash.Query.for_read(Author, :combined_scores)
+    assert Ash.count!(q) == 3
+    assert Ash.sum!(q, :score) == 4
+    assert Ash.count!(Author) == 4
+  end
+
+  test "the adapter helper refreshes branches changed after preparation" do
+    q = combined([C.union_all(filter: expr(score >= 2))]) |> Ash.Query.for_read(:read)
+    assert Ash.count!(q) == 5
+    assert q |> Ash.Query.unset(:combination_of) |> AshMongoDB.count!() == 4
+
+    assert q
+           |> Ash.Query.combination_of([C.except(filter: expr(score > 1))])
+           |> AshMongoDB.count!() == 1
+  end
+
+  test "context tenant counts are isolated and preserve duplicates" do
+    for tenant <- ["one", "two"], do: Ash.create!(TenantItem, %{name: "item"}, tenant: tenant)
+    q = TenantItem |> Ash.Query.combination_of([C.base([]), C.union_all([])])
+    assert 2 == Ash.count!(q, tenant: "one")
+    assert 0 == Ash.count!(q, tenant: "missing")
   end
 
   test "inspect a pipeline and run MongoDB explain without changing records" do

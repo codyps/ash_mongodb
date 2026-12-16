@@ -58,6 +58,15 @@ defmodule Author do
       pagination(keyset?: true, required?: false)
     end
 
+    read :combined_scores do
+      prepare(fn q, _ ->
+        Ash.Query.combination_of(q, [
+          Ash.Query.Combination.base(filter: expr(score == 1)),
+          Ash.Query.Combination.union_all(filter: expr(score <= 2))
+        ])
+      end)
+    end
+
     read :cursor do
       pagination(keyset?: true, required?: true)
     end
