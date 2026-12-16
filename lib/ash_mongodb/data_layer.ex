@@ -24,6 +24,11 @@ defmodule AshMongoDB.DataLayer do
   def source(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection)
   defp opts(r, scope), do: Connection.options(r, scope)
 
+  def can?(r, :combine), do: Info.multitenancy_strategy(r) != :attribute
+
+  def can?(r, {:combine, op}),
+    do: can?(r, :combine) and op in [:base, :union, :union_all, :intersect, :except]
+
   def can?(_, {kind, :unrelated}) when kind in [:exists, :aggregate], do: true
   def can?(_, {:filter_expr, expr}), do: Pipeline.supported?(expr)
 
@@ -55,6 +60,7 @@ defmodule AshMongoDB.DataLayer do
     do: %{
       resource: r,
       domain: domain,
+      combinations: [],
       filter: nil,
       select: nil,
       distinct: [],
@@ -67,6 +73,20 @@ defmodule AshMongoDB.DataLayer do
       calculations: [],
       aggregates: []
     }
+
+  def combination_of([{:base, _} | _] = branches, r, domain) do
+    keys = Info.primary_key(r)
+
+    if Enum.all?(branches, fn {_, q} ->
+         q.calculations == [] and (is_nil(q.select) or keys -- q.select == [])
+       end) do
+      {:ok, %{resource_to_query(r, domain) | combinations: branches}}
+    else
+      {:error, "MongoDB combinations require primary keys and calculations on the outer query"}
+    end
+  end
+
+  def combination_of(_, _, _), do: {:error, "a base query must come first"}
 
   def set_tenant(_, q, tenant), do: {:ok, %{q | tenant: tenant}}
   def select(q, s, _), do: {:ok, %{q | select: s}}
@@ -559,6 +579,9 @@ defmodule AshMongoDB.DataLayer do
 
   def update_query(q, c, r, o), do: write_query(:update, q, c, r, o)
   def destroy_query(q, c, r, o), do: write_query(:destroy, q, c, r, o)
+
+  defp write_query(_, %{combinations: [_ | _]}, _, _, _),
+    do: {:error, "combined MongoDB queries are read-only"}
 
   defp write_query(kind, q, c, r, o) do
     c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c

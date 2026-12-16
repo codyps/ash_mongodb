@@ -99,14 +99,14 @@ defmodule ParityTest do
     assert Connection.options(Author, dl)[:max_time] == 5000
     assert [] == Ash.read!(q)
 
-    assert {:error, _} =
+    assert {:error, %RuntimeError{message: "MongoDB transaction timed out"}} =
              DataLayer.transaction(
                Author,
                fn ->
                  author("Timed", 1)
-                 Process.sleep(30)
+                 Process.sleep(550)
                end,
-               20,
+               500,
                %{}
              )
 

@@ -6,7 +6,7 @@ defmodule AshMongoDB.Pipeline do
 
   def build(q) do
     r = q.resource
-    p = filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
+    p = combinations(q) ++ filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
 
     entries =
       Enum.map(q.aggregates, &{:aggregates, &1, &1}) ++
@@ -16,6 +16,46 @@ defmodule AshMongoDB.Pipeline do
       {steps, value} = expr(r, e)
       key = fresh()
       {p ++ steps ++ [%{"$set" => %{key => value}}], [{key, kind, a} | extras]}
+    end)
+  end
+
+  defp combinations(%{combinations: []}), do: []
+
+  # Branches retain the source row for outer filters, ordering and calculations.
+  # Track membership separately so repeated rows on one side cannot fake an intersection.
+  defp combinations(%{resource: r, combinations: [{:base, base} | rest]}) do
+    {start, _} = build(base)
+
+    Enum.reduce(rest, start, fn {op, branch}, left ->
+      {right, _} = build(branch)
+      collection = DataLayer.source(r)
+
+      if op == :union_all do
+        left ++ [%{"$unionWith" => %{coll: collection, pipeline: right}}]
+      else
+        key = fresh()
+        mark = fn side -> %{"$set" => %{key => side}} end
+
+        match =
+          case op do
+            :union -> []
+            :intersect -> [%{"$match" => %{"sides" => %{"$size" => 2}}}]
+            :except -> [%{"$match" => %{"sides" => [0]}}]
+          end
+
+        left ++
+          [
+            mark.(0),
+            %{"$unionWith" => %{coll: collection, pipeline: right ++ [mark.(1)]}},
+            %{
+              "$group" => %{
+                "_id" => "$_id",
+                "row" => %{"$first" => "$$ROOT"},
+                "sides" => %{"$addToSet" => "$" <> key}
+              }
+            }
+          ] ++ match ++ [%{"$replaceWith" => "$row"}, %{"$unset" => key}]
+      end
     end)
   end
 

@@ -86,6 +86,14 @@ See [integration examples](test/parity_test.exs) for the following features.
 * Use `Ash.update_many!([{a, %{score: 7}}, {b.id, %{score: 9}}], Author, :update, strategy: :atomic, return_records?: true)` for different changes per record. The driver sends grouped updates inside a transaction.
 * Transaction conflicts propagate by default. Set `write_retry_seconds` to a positive value to allow driver retries for adapter-owned writes. The adapter disables replay of application transaction callbacks.
 
+### Combined reads and query plans
+
+Use `Ash.Query.combination_of/2` with a base and `union`, `union_all`, `intersect` or `except` branches. Branches select primary keys and may have independent filters, sorting and limits. Load calculations on the outer query. Set operations compare document identities. Combined reads use `$unionWith`, so run them outside transactions. Attribute tenancy and writes over combinations are unsupported.
+
+For a total on a combined query use a countable read with `page: [limit: 25, count: true]`. Ash 3.42.1 drops combination branches before dispatching standalone `Ash.count!` and other standalone aggregate calls. Those calls can return totals for the entire collection.
+
+For trusted diagnostics, pass an Ash query to `AshMongoDB.pipeline(query)` or `AshMongoDB.explain(query, :execution_stats)`. The default explain mode is `:query_planner`. These helpers compile the supplied query directly and skip action preparation, policy checks and automatic attribute tenant filtering. Execution statistics run the underlying read. Avoid exposing plans or pipeline literals to end users.
+
 ## Conditional and atomic upserts
 
 A field reference reads the persisted value. `upsert_conflict(:amount)` reads the incoming value. These examples are separate create actions on the `Entry` resource in the tests.
