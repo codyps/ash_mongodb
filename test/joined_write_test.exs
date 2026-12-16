@@ -64,4 +64,23 @@ defmodule JoinedWriteTest do
     assert [%{name: "a"}] = Ash.read!(Ash.Query.filter(Author, posts.likes + 4 > following.score))
     assert [] = Ash.read!(Ash.Query.filter(Author, posts.likes + 2 > following.score))
   end
+
+  test "arithmetic stays correlated with the same followed author", %{a: a, b: b} do
+    require Ash.Query
+    c = Ash.create!(Author, %{name: "c", score: 100})
+    Ash.create!(Post, %{author_id: c.id, likes: 90})
+    for target <- [b, c], do: Ash.create!(Follow, %{from_id: a.id, to_id: target.id})
+    assert [] = Ash.read!(Ash.Query.filter(Author, following.posts.likes + 1 > following.score))
+
+    assert [%{name: "c"}] =
+             Ash.read!(
+               Ash.Query.filter(
+                 Author,
+                 name == "c" or following.posts.likes + 1 > following.score
+               )
+             )
+
+    assert [%{name: "a"}] =
+             Ash.read!(Ash.Query.filter(Author, following.posts.likes + 11 > following.score))
+  end
 end

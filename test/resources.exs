@@ -781,6 +781,7 @@ defmodule Inventory do
 
   identities do
     identity(:unique_item, [:label, :zone])
+    identity(:reserved_label, [:label], where: expr(zone == 17 or zone == 18))
   end
 
   actions do

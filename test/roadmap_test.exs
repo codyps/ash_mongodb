@@ -89,6 +89,9 @@ defmodule RoadmapTest do
 
   test "compound case folding preserves numeric components" do
     :ok = AshMongoDB.Schema.ensure_indexes(Inventory)
+    Ash.create!(Inventory, %{label: "reserved", zone: 16})
+    Ash.create!(Inventory, %{label: "reserved", zone: 17})
+    assert {:error, %Ash.Error.Invalid{}} = Ash.create(Inventory, %{label: "reserved", zone: 18})
     row = Ash.create!(Inventory, %{label: "River", zone: 2})
     Ash.create!(Inventory, %{label: "river", zone: 3})
 

@@ -34,6 +34,7 @@ defmodule StorageTest do
     upload = Upload.open_upload_stream(bucket, "sample")
     bytes = :binary.copy("a", 300_000)
     Enum.into([bytes], upload)
+    assert %Bucket{} = Storage.bucket(Inventory)
     assert {:ok, stream} = Download.open_download_stream(bucket, upload.id)
     assert bytes == IO.iodata_to_binary(Enum.to_list(stream))
     Bucket.delete(bucket, upload.id)

@@ -493,6 +493,18 @@ defmodule AshMongoDB.Pipeline do
       !Enum.any?(paths, &many_path?(r, &1)) ->
         expr(r, e)
 
+      length(paths) > 1 and shared_hop?(paths) ->
+        [[hop | _] | _] = paths
+
+        inner =
+          Ash.Filter.map(e, fn
+            %Ref{relationship_path: [^hop | tail]} = ref -> %{ref | relationship_path: tail}
+            %Ref{relationship_path: []} = ref -> {:halt, %Ash.Query.Parent{expr: ref}}
+            x -> x
+          end)
+
+        expr(r, %Exists{path: [hop], expr: inner})
+
       length(paths) == 1 and
           (match?(%Ref{relationship_path: [_ | _]}, l) or
              match?(%Ref{relationship_path: [_ | _]}, h)) ->
@@ -527,6 +539,8 @@ defmodule AshMongoDB.Pipeline do
   end
 
   defp predicate(r, e), do: expr(r, e)
+
+  defp shared_hop?([[hop | _] | paths]), do: Enum.all?(paths, &match?([^hop | _], &1))
 
   def expression(r, e), do: expr(r, e)
 
@@ -1022,7 +1036,7 @@ defmodule AshMongoDB.Pipeline do
   defp general_operation(r, op, args) do
     {vs, p} =
       Enum.map_reduce(args, [], fn x, p ->
-        {s, v} = expr(r, x)
+        {s, v} = if op in [:and, :or, :not], do: predicate(r, x), else: expr(r, x)
         {v, p ++ s}
       end)
 
