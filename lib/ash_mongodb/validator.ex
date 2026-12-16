@@ -75,16 +75,61 @@ defmodule AshMongoDB.Validator do
     case t do
       {:array, inner} ->
         Map.put(base, "items", rule(inner, c[:nil_items?] || false, c[:items] || []))
+        |> bounds(c, min_length: "minItems", max_length: "maxItems")
 
-      Ash.Type.Integer ->
-        Enum.reduce([min: "minimum", max: "maximum"], base, fn {k, key}, acc ->
-          if is_integer(c[k]), do: Map.put(acc, key, c[k]), else: acc
-        end)
+      t when t in [Ash.Type.Integer, Ash.Type.Float] ->
+        bounds(base, c, min: "minimum", max: "maximum")
+
+      t when t in [Ash.Type.String, Ash.Type.CiString] ->
+        bounds(base, c, min_length: "minLength", max_length: "maxLength")
+
+      Ash.Type.Vector ->
+        if n = c[:dimensions],
+          do:
+            Map.merge(base, %{
+              "minItems" => n,
+              "maxItems" => n,
+              "items" => %{"bsonType" => ["double", "int", "long"]}
+            }),
+          else: base
+
+      Ash.Type.Map ->
+        fields = c[:fields] || []
+
+        props =
+          Map.new(fields, fn {k, f} ->
+            {to_string(k),
+             rule(
+               Ash.Type.get_type(f[:type]),
+               Keyword.get(f, :allow_nil?, true),
+               f[:constraints] || []
+             )}
+          end)
+
+        required = for {k, f} <- fields, f[:allow_nil?] == false, do: to_string(k)
+        base = if fields == [], do: base, else: Map.put(base, "properties", props)
+        if required == [], do: base, else: Map.put(base, "required", required)
+
+      Ash.Type.Atom ->
+        enum(base, c[:one_of], nullable)
 
       _ ->
-        base
+        if function_exported?(t, :values, 0) and Ash.Type.storage_type(t, c) == :string,
+          do: enum(base, t.values(), nullable),
+          else: base
     end
   end
+
+  defp enum(base, [_ | _] = values, nullable),
+    do: Map.put(base, "enum", Enum.map(values, &to_string/1) ++ if(nullable, do: [nil], else: []))
+
+  defp enum(base, _, _), do: base
+
+  defp bounds(base, c, mapping),
+    do:
+      Enum.reduce(mapping, base, fn {k, key}, acc ->
+        if is_number(c[k]), do: Map.put(acc, key, c[k]), else: acc
+      end)
 
   # Never silently take ownership of a validator managed outside these snapshots.
   def transition(repo, collection, opts, old, new, fun) do

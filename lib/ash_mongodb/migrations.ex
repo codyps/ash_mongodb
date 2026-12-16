@@ -79,6 +79,58 @@ defmodule AshMongoDB.Migrations do
 
     repo = Connection.repo(r)
     driver = Connection.options(r, Map.new(opts))
+
+    if action == :status,
+      do: execute(r, action, opts, repo, driver),
+      else: with_lock(r, opts, fn -> execute(r, action, opts, repo, driver) end)
+  end
+
+  @doc "Serialize schema operations for one database and collection. Locks fail closed after crashes."
+  def with_lock(r, opts, fun) do
+    repo = Connection.repo(r)
+    driver = Connection.options(r, Map.new(opts))
+
+    doc = %{
+      "_id" => DataLayer.source(r),
+      "owner" => Ash.UUID.generate(),
+      "started" => DateTime.utc_now()
+    }
+
+    case Mongo.insert_one(repo, "__ash_schema_locks", doc, driver) do
+      {:ok, _} ->
+        try do
+          fun.()
+        after
+          {:ok, %{deleted_count: 1}} =
+            Mongo.delete_one(repo, "__ash_schema_locks", Map.take(doc, ["_id", "owner"]), driver)
+        end
+
+      {:error, %Mongo.WriteError{write_errors: [%{"code" => 11000} | _]}} ->
+        raise ArgumentError, "collection migration already running"
+
+      {:error, e} ->
+        raise e
+    end
+  end
+
+  @doc "Export a standalone baseline for a new database without rewriting applied history."
+  def squash(r, opts) do
+    file = List.last(snapshots(r, opts)) || raise ArgumentError, "no snapshots to squash"
+    out = Path.join([Keyword.fetch!(opts, :output), inspect(r), "000001_baseline.exs"])
+    File.mkdir_p!(Path.dirname(out))
+
+    source =
+      inspect(%{file | version: 1},
+        limit: :infinity,
+        printable_limit: :infinity,
+        charlists: :as_lists
+      )
+
+    File.write!(out, [Code.format_string!(source), "\n"], [:exclusive])
+    {:created, out}
+  end
+
+  defp execute(r, action, opts, repo, driver) do
     files = snapshots(r, opts)
 
     applied =
@@ -94,7 +146,31 @@ defmodule AshMongoDB.Migrations do
 
     case action do
       :status ->
-        %{applied: length(applied), pending: length(pending)}
+        coll = DataLayer.source(r)
+        current = live(repo, coll, driver)
+        expected = Enum.at(files, length(applied) - 1) || %{}
+        expected = if applied == [], do: %{}, else: expected
+        owned = signatures(applied)
+
+        drift =
+          for spec <- expected[:indexes] || [],
+              name = spec[:name],
+              !Map.has_key?(current, name) or
+                (Map.has_key?(owned, name) and owned[name] != current[name]),
+              do: name
+
+        info =
+          Mongo.command!(repo, [listCollections: 1, filter: %{name: coll}], driver)["cursor"][
+            "firstBatch"
+          ]
+          |> List.first()
+
+        validator = get_in(info, ["options", "validator"]) || %{}
+
+        drift =
+          if validator != (expected[:validator] || %{}), do: [:validator | drift], else: drift
+
+        %{applied: length(applied), pending: length(pending), drift: drift}
 
       :up ->
         steps = Enum.drop(plans, length(applied))

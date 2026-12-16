@@ -19,6 +19,7 @@ defmodule AshMongoDB.DataLayer do
       references: [type: {:list, :atom}, default: []],
       on_delete: [type: :keyword_list, default: []],
       previous_values: [type: {:list, :atom}, default: []],
+      ttl: [type: :keyword_list, default: []],
       indexes: [type: {:list, :keyword_list}, default: []]
     ]
   }

@@ -14,7 +14,30 @@ defmodule AshMongoDB.Schema do
     end
 
     custom = Spark.Dsl.Extension.get_opt(resource, [:mongodb], :indexes, [])
-    indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ custom
+
+    ttl =
+      for {field, seconds} <- Spark.Dsl.Extension.get_opt(resource, [:mongodb], :ttl, []) do
+        unless is_integer(seconds) and seconds in 0..2_147_483_647 and
+                 Info.attribute(resource, field).type in [
+                   Ash.Type.UtcDatetime,
+                   Ash.Type.UtcDatetimeUsec,
+                   Ash.Type.Date,
+                   Ash.Type.NaiveDatetime
+                 ],
+               do:
+                 raise(
+                   ArgumentError,
+                   "TTL requires a date field and a non-negative expiry in seconds"
+                 )
+
+        [
+          name: "ttl_#{field}",
+          key: [{Document.field(resource, field), 1}],
+          expireAfterSeconds: seconds
+        ]
+      end
+
+    indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ custom ++ ttl
 
     indexes =
       if Info.temporal?(resource) do

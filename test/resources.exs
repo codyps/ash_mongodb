@@ -754,6 +754,8 @@ defmodule Inventory do
   mongodb do
     repo(TestRepo)
     collection("inventory")
+    ttl(expires: 0)
+    validate_documents?(true)
     prefer_transaction?(false)
     write_retry_seconds(1)
     identity_collations(unique_item: %{"locale" => "en", "strength" => 2})
@@ -761,7 +763,15 @@ defmodule Inventory do
 
   attributes do
     uuid_primary_key(:id)
-    attribute(:label, :string, public?: true)
+    attribute(:expires, :utc_datetime, public?: true)
+    attribute(:state, :atom, public?: true, constraints: [one_of: [:active, :closed]])
+
+    attribute(:nested, :map,
+      public?: true,
+      constraints: [fields: [count: [type: :integer, allow_nil?: false, constraints: [min: 0]]]]
+    )
+
+    attribute(:label, :string, public?: true, constraints: [max_length: 12])
     attribute(:zone, :integer, public?: true)
     attribute(:revision, :integer, default: 1, allow_nil?: false)
     attribute(:tags, {:array, :string}, public?: true, default: [])

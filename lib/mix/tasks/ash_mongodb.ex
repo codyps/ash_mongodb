@@ -10,6 +10,7 @@ defmodule AshMongoDB.MigrationTask do
     {opts, positional} =
       OptionParser.parse!(Enum.reject(args, &is_nil/1),
         strict: [
+          output: :string,
           domains: :string,
           resource: :string,
           path: :string,
@@ -45,7 +46,7 @@ defmodule AshMongoDB.MigrationTask do
     targets =
       Enum.filter(selected, fn resource ->
         context? = Ash.Resource.Info.multitenancy_strategy(resource) == :context
-        action == :generate or context? == !!opts[:tenant]
+        action in [:generate, :squash] or context? == !!opts[:tenant]
       end)
 
     if targets == [],
@@ -56,9 +57,11 @@ defmodule AshMongoDB.MigrationTask do
 
     for r <- targets do
       result =
-        if action == :generate,
-          do: Migrations.generate(r, opts),
-          else: Migrations.run(r, action, opts)
+        case action do
+          :generate -> Migrations.generate(r, opts)
+          :squash -> Migrations.squash(r, opts)
+          _ -> Migrations.run(r, action, opts)
+        end
 
       case result do
         {:preview, source} -> Mix.shell().info(source)
@@ -91,4 +94,10 @@ defmodule Mix.Tasks.AshMongodb.Rollback do
   use Mix.Task
   @shortdoc "Roll back the latest MongoDB index migration for --resource"
   def run(args), do: AshMongoDB.MigrationTask.run(:down, args)
+end
+
+defmodule Mix.Tasks.AshMongodb.Squash do
+  use Mix.Task
+  @shortdoc "Export latest snapshots to a fresh baseline under --output"
+  def run(args), do: AshMongoDB.MigrationTask.run(:squash, args)
 end

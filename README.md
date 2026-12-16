@@ -263,7 +263,7 @@ Commit the generated Elixir snapshots under `priv/ash_mongodb`. Treat them as tr
 
 Additions are automatic. To replace or remove indexes, run `mix ash_mongodb.generate_migrations change_indexes --allow-drop --dry-run`, review the snapshot against its predecessor, then generate without `--dry-run`. Apply with `mix ash_mongodb.migrate --allow-drop`. Only indexes previously created by this resource's migrations can be dropped. The runner verifies their live definitions before dropping them. Rollback recreates the previous definitions. Schedule a maintenance window for replacements, especially unique indexes. If MongoDB rejects a replacement, the runner attempts to restore the old indexes. Concurrent writes can prevent restoration or make a later rollback fail. Document transformations use explicit data migrations.
 
-Rollback reverses the latest applied snapshot for one resource and preserves indexes that predate that migration. Run one migrator at a time with no concurrent index changes. MongoDB index changes and history writes are separate operations. If interrupted, inspect live indexes before retrying. An index created before a failed history write may be treated as pre-existing on retry. Status reports migration history, not live index drift.
+Rollback reverses the latest applied snapshot for one resource and preserves indexes that predate that migration. Schema runs take a collection lock. Avoid concurrent changes outside this adapter. MongoDB index changes and history writes are separate operations. If interrupted, inspect live indexes before retrying. An index created before a failed history write may be treated as pre-existing on retry. Status compares applied snapshots with live validators and managed index signatures. Missing indexes are reported even when they predate migration history.
 
 ### Direct provisioning and data migrations
 
@@ -437,3 +437,14 @@ end
 Sorted distinct list aggregates retain first occurrences in the requested order. Empty lists, counts and existence checks follow Ash ETS semantics and return `[]`, `0` and `false`. Numeric aggregates such as sum use their configured fallback on empty input.
 
 Use `reference_messages(bookmarks: "remove bookmarks first")` on a parent or the belongs-to name on a child to customize errors. Nilification requires a nullable, non-key field. Primary key updates are rejected on every reference policy. Set `prefer_transaction?(false)` to opt out of Ash's default transaction preference or `write_retry_seconds(1)` to set the retry budget for adapter-managed transactions. Explicit Ash transactions retain their own boundaries.
+
+## Storage and maintenance
+
+* Add `ttl(expires_at: 0)` to the MongoDB section for an expiry date, or supply a positive lifetime in seconds. Migrate to create the index. Expiry deletes bypass Ash actions and reference checks.
+* Validators include array and vector lengths, enum and atom values, nested map fields, numeric bounds and string lengths. MongoDB counts Unicode code points. Avoid server-side string bounds if the application counts graphemes instead.
+* Run `mix ash_mongodb.squash --output priv/fresh_install` to export version-one snapshots for empty databases. Keep existing databases on their original paths. Schema locks use `__ash_schema_locks`. A process crash leaves a lock. Check for an active migrator and reconcile live indexes before manually clearing a stale lock.
+* `AshMongoDB.Storage.create(Event, timeseries: %{timeField: "recorded"}, expireAfterSeconds: 86400)` and `Storage.create(Log, capped: true, size: 1048576)` provision native collections. Use stored names. Provisioning does not lift MongoDB restrictions on updates or transactions for special collections.
+* `Storage.bucket(Item)` returns a driver GridFS bucket using the resource's database. Use `Mongo.GridFs.Upload` and `Mongo.GridFs.Download` as in [the storage tests](test/storage_test.exs).
+* `Storage.claim(Job, 30_000, filter: %{"state" => "pending"})` returns `{:ok, lease}` or `:empty`. Renew with `Storage.renew(Job, lease.token, 30_000)` and release with `Storage.release(Job, lease.token)`. The token controls the lease only. Use idempotent workers and guard business writes separately against expired claims. Reserve the field `__ash_lease` for this API.
+
+Storage helpers are for trusted backend code. They bypass Ash actions and policies. Use a dedicated non-temporal collection and pass `tenant: tenant` for context tenancy.
