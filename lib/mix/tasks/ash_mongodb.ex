@@ -15,6 +15,7 @@ defmodule AshMongoDB.MigrationTask do
           path: :string,
           tenant: :string,
           name: :string,
+          allow_drop: :boolean,
           dry_run: :boolean,
           check: :boolean
         ]

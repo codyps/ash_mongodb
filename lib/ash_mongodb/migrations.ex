@@ -1,6 +1,6 @@
 defmodule AshMongoDB.Migrations do
   @moduledoc """
-  Versioned, additive index migrations. Files are trusted Elixir snapshots.
+  Versioned, reversible index migrations. Files are trusted Elixir snapshots.
   Run one migrator per database, outside transactions.
   """
   alias AshMongoDB.{Connection, DataLayer, Schema}
@@ -27,11 +27,11 @@ defmodule AshMongoDB.Migrations do
     previous = List.last(snapshots(r, opts)) || %{version: 0, indexes: []}
     indexes = Schema.indexes(r)
 
-    if previous.indexes -- indexes != [],
+    if previous.indexes -- indexes != [] and !opts[:allow_drop],
       do:
         raise(
           ArgumentError,
-          "index replacement or removal requires a manual migration for #{inspect(r)}"
+          "index replacement or removal requires --allow-drop for #{inspect(r)}"
         )
 
     if indexes == previous.indexes do
@@ -82,21 +82,42 @@ defmodule AshMongoDB.Migrations do
            do: raise(ArgumentError, "missing or changed migration for #{inspect(r)}")
 
     pending = Enum.drop(files, length(applied))
+    plans = Enum.zip([[] | Enum.map(files, & &1.indexes)], files)
 
     case action do
       :status ->
         %{applied: length(applied), pending: length(pending)}
 
       :up ->
-        Enum.each(pending, &up(r, repo, driver, &1))
+        steps = Enum.drop(plans, length(applied))
+
+        if !opts[:allow_drop] and
+             Enum.any?(steps, fn {old, file} -> old -- file.indexes != [] end),
+           do: raise(ArgumentError, "pending index removals require --allow-drop")
+
+        Enum.reduce(steps, signatures(applied), fn {old, file}, owned ->
+          up(r, repo, driver, file, old, owned)
+        end)
+
         {:applied, length(pending)}
 
       :down ->
         case List.last(applied) do
-          nil -> :unchanged
-          entry -> down(r, repo, driver, entry)
+          nil ->
+            :unchanged
+
+          entry ->
+            {old, file} = Enum.at(plans, length(applied) - 1)
+            down(repo, driver, entry, old, file)
         end
     end
+  end
+
+  defp signatures(entries) do
+    for entry <- entries,
+        item <- entry["created"],
+        into: %{},
+        do: {item["name"], item["signature"]}
   end
 
   defp hash(value),
@@ -110,11 +131,9 @@ defmodule AshMongoDB.Migrations do
     end
   end
 
-  defp up(r, repo, opts, file) do
-    before = live(repo, file.collection, opts)
-    :ok = Mongo.create_indexes(repo, file.collection, file.indexes, opts)
-    names = Enum.map(file.indexes, & &1[:name]) -- Map.keys(before)
-    created = Map.take(live(repo, file.collection, opts), names)
+  defp up(r, repo, opts, file, previous, owned) do
+    removed = previous -- file.indexes
+    created = change(repo, file.collection, opts, removed, file.indexes, owned)
 
     entry = %{
       "_id" => "#{inspect(r)}:#{file.version}",
@@ -125,23 +144,58 @@ defmodule AshMongoDB.Migrations do
     }
 
     {:ok, _} = Mongo.insert_one(repo, @history, entry, opts)
+    Map.merge(owned, created)
   end
 
-  defp down(r, repo, opts, entry) do
-    collection = DataLayer.source(r)
-    current = live(repo, collection, opts)
-
-    for %{"name" => name, "signature" => expected} <- entry["created"],
-        Map.has_key?(current, name) do
-      if current[name] != expected,
-        do: raise(ArgumentError, "index #{name} changed since migration")
-    end
-
-    for %{"name" => name} <- entry["created"], Map.has_key?(current, name) do
-      :ok = Mongo.drop_index(repo, collection, name, opts)
-    end
-
+  defp down(repo, opts, entry, previous, file) do
+    owned = signatures([entry])
+    removed = Enum.filter(file.indexes, &Map.has_key?(owned, &1[:name]))
+    change(repo, file.collection, opts, removed, previous -- file.indexes, owned)
     {:ok, _} = Mongo.delete_one(repo, @history, %{"_id" => entry["_id"]}, opts)
     {:rolled_back, entry["version"]}
+  end
+
+  # Verify every destructive operation before the first drop. Asking the
+  # server to confirm the existing definition also checks compound key order,
+  # which is lost when the driver decodes listIndexes into maps.
+  defp change(repo, coll, opts, remove, add, owned) do
+    current = live(repo, coll, opts)
+
+    for spec <- remove do
+      name = spec[:name]
+
+      unless name not in [nil, "*", "_id_"] and Map.has_key?(owned, name),
+        do: raise(ArgumentError, "refusing to drop unmanaged index #{name}")
+
+      unless current[name] == owned[name],
+        do: raise(ArgumentError, "index #{name} changed since migration")
+
+      :ok = Mongo.create_indexes(repo, coll, [spec], opts)
+    end
+
+    remaining = Map.drop(current, Enum.map(remove, & &1[:name]))
+    {existing, new} = Enum.split_with(add, &Map.has_key?(remaining, &1[:name]))
+    create(repo, coll, existing, opts)
+
+    try do
+      for spec <- remove, do: :ok = Mongo.drop_index(repo, coll, spec[:name], opts)
+      create(repo, coll, new, opts)
+    rescue
+      error ->
+        # Restore prior definitions if the server rejects a replacement.
+        if remove != [], do: create(repo, coll, remove, opts)
+        reraise error, __STACKTRACE__
+    end
+
+    Map.take(live(repo, coll, opts), Enum.map(new, & &1[:name]))
+  end
+
+  defp create(_, _, [], _), do: :ok
+
+  defp create(repo, coll, indexes, opts) do
+    case Mongo.create_indexes(repo, coll, indexes, opts) do
+      :ok -> :ok
+      {:error, error} -> raise error
+    end
   end
 end

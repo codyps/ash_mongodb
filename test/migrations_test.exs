@@ -82,4 +82,71 @@ defmodule MigrationsTest do
     :ok = Mongo.create_indexes(TestRepo, "authors", [[name: "unique_name", key: [score: 1]]], db)
     assert_raise ArgumentError, ~r/changed since/, fn -> Migrations.run(Author, :down, opts) end
   end
+
+  defp previous_post_snapshot(opts, indexes) do
+    dir = Path.join(opts[:path], "Post")
+    File.mkdir_p!(dir)
+
+    File.write!(
+      Path.join(dir, "000001_old.exs"),
+      inspect(%{version: 1, collection: "posts", indexes: indexes})
+    )
+  end
+
+  defp post_indexes do
+    Mongo.list_indexes(TestRepo, "posts", Sandbox.options(TestRepo))
+    |> Map.new(&{&1["name"], &1["key"]})
+  end
+
+  test "replacement and removal require opt-in, roll back and reapply", %{opts: opts} do
+    previous_post_snapshot(opts, [
+      [name: "by_author", key: [author_id: 1]],
+      [name: "old", key: [likes: 1]]
+    ])
+
+    assert_raise ArgumentError, ~r/allow-drop/, fn -> Migrations.generate(Post, opts) end
+    flags = [allow_drop: true] ++ opts
+    assert {:created, _} = Migrations.generate(Post, flags)
+    assert_raise ArgumentError, ~r/allow-drop/, fn -> Migrations.run(Post, :up, opts) end
+    assert %{applied: 0} = Migrations.run(Post, :status, opts)
+    assert {:applied, 2} = Migrations.run(Post, :up, flags)
+    assert post_indexes()["by_author"] == %{"author_id" => 1, "likes" => -1}
+    refute post_indexes()["old"]
+    assert {:rolled_back, 2} = Migrations.run(Post, :down, opts)
+    assert post_indexes()["by_author"] == %{"author_id" => 1}
+    assert post_indexes()["old"] == %{"likes" => 1}
+    assert {:applied, 1} = Migrations.run(Post, :up, flags)
+    assert {:rolled_back, 2} = Migrations.run(Post, :down, opts)
+    assert {:rolled_back, 1} = Migrations.run(Post, :down, opts)
+    assert Map.keys(post_indexes()) == ["_id_"]
+  end
+
+  test "cannot remove an index owned outside migration history", %{opts: opts} do
+    index = [name: "old", key: [likes: 1]]
+    previous_post_snapshot(opts, [index])
+    :ok = Mongo.create_indexes(TestRepo, "posts", [index], Sandbox.options(TestRepo))
+    flags = [allow_drop: true] ++ opts
+    {:created, _} = Migrations.generate(Post, flags)
+    assert_raise ArgumentError, ~r/unmanaged/, fn -> Migrations.run(Post, :up, flags) end
+    assert post_indexes()["old"]
+  end
+
+  test "failed unique replacement restores the original index", %{opts: opts} do
+    previous_post_snapshot(opts, [[name: "likes", key: [likes: 1]]])
+
+    File.write!(
+      Path.join(opts[:path], "Post/000002_new.exs"),
+      inspect(%{
+        version: 2,
+        collection: "posts",
+        indexes: [[name: "likes", key: [likes: 1], unique: true]]
+      })
+    )
+
+    for _ <- 1..2, do: Ash.create!(Post, %{likes: 1})
+    assert_raise Mongo.Error, fn -> Migrations.run(Post, :up, [allow_drop: true] ++ opts) end
+    assert post_indexes()["likes"] == %{"likes" => 1}
+    assert %{applied: 1, pending: 1} = Migrations.run(Post, :status, opts)
+    Ash.create!(Post, %{likes: 1})
+  end
 end
