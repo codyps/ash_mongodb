@@ -38,7 +38,11 @@ defmodule AshMongoDB.DataLayer do
 
   defp opts(r, scope), do: Connection.options(r, scope)
 
-  def functions(_), do: [Ash.Query.Function.RequiredError | AshMongoDB.Search.functions()]
+  def functions(_),
+    do: [
+      Ash.Query.Function.RequiredError
+      | AshMongoDB.Search.functions() ++ AshMongoDB.Embedded.functions()
+    ]
 
   def can?(_, {:lock, :for_update}), do: true
 
@@ -1052,7 +1056,15 @@ defmodule AshMongoDB.DataLayer do
 
   defp tracked_update(r, c, match) do
     [%{"$set" => fields}] = changes(r, c)
-    update_expression(r, c, match, Map.keys(fields), @guard_retries)
+    run = fn -> update_expression(r, c, match, Map.keys(fields), @guard_retries) end
+    # BSON document equality depends on key order, which decoding into an
+    # Elixir map can lose. Use a snapshot instead of re-encoding the guard.
+    if Enum.any?(Map.keys(c.attributes) ++ Keyword.keys(c.atomics), fn key ->
+         type = Info.attribute(r, key).type
+         match?({:array, _}, type) or Ash.Type.storage_type(type) in [:map, :object]
+       end),
+       do: atomic(r, run),
+       else: run.()
   end
 
   # MongoDB returns only one image. Guard the pre-read of expression targets

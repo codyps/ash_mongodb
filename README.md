@@ -418,3 +418,20 @@ git push origin refs/tags/v0.1.1
 ```
 
 The workflow verifies main ancestry and version equality, checks the Hex registry, builds package and documentation, and runs the complete integration suite. Only the publish job can request an OIDC token. The GitHub environment `hexpm` allows deployments from tags matching `v*` only. Keep release tag creation restricted to trusted maintainers. For an additional human approval step, enable staged publishing on Hex. If publication fails, check the registry and rerun the failed tag workflow after resolving the cause. The workflow never uses `--replace`.
+
+## Atomic document updates
+
+Use typed action arguments and `cast_atomic?: false` for these changes. Ash's built-in array and map types reject nonliteral atomic casts. Validate the inputs on the action because this option skips the normal atomic type checks.
+
+```elixir
+update :patch do
+  argument :tag, :string, allow_nil?: false
+  change atomic_update(:tags, expr(array_add_unique(tags, ^arg(:tag))), cast_atomic?: false)
+  change atomic_update(:details, expr(map_put(details, ["nested", "status"], "paid")), cast_atomic?: false)
+  change atomic_update(:lines, expr(array_patch_where(lines, "sku", "A", %{"done" => true})), cast_atomic?: false)
+end
+```
+
+`array_patch_where` merges a patch into every matching document. `array_replace_at(array, index, value)` uses zero-based positions and ignores out-of-bounds positions. `array_append` allows duplicates and `array_remove` removes all equal values. `map_remove` takes a key or key path. Null containers start empty. Map keys are literal. See [integration tests](test/roadmap_test.exs) for stale inputs and bulk changes.
+
+Sorted distinct list aggregates retain first occurrences in the requested order. Empty lists, counts and existence checks follow Ash ETS semantics and return `[]`, `0` and `false`. Numeric aggregates such as sum use their configured fallback on empty input.

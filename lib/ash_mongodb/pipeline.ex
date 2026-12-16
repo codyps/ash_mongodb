@@ -895,7 +895,8 @@ defmodule AshMongoDB.Pipeline do
 
   def translate_error(result, _), do: result
 
-  @supported Map.keys(@operators) ++
+  @supported AshMongoDB.Embedded.names() ++
+               Map.keys(@operators) ++
                ~w(like ilike vector_cosine_distance vector_l2_distance trigram_similarity composite_type range_lower range_upper range_contains range_overlaps range_adjacent || && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
   defp fragment_operator([{:raw, "($" <> _} | _] = parts) do
     template =

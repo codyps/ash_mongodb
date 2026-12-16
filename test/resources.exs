@@ -762,6 +762,36 @@ defmodule Inventory do
     default_accept(:*)
     defaults([:create, :read, :destroy, :update])
 
+    update :patch do
+      argument(:tag, :string, allow_nil?: false)
+      change(atomic_update(:tags, expr(array_add_unique(tags, ^arg(:tag))), cast_atomic?: false))
+
+      change(
+        atomic_update(:details, expr(map_put(details, ["nested", "status"], ^arg(:tag))),
+          cast_atomic?: false
+        )
+      )
+
+      change(
+        atomic_update(:lines, expr(array_patch_where(lines, "sku", "A", %{"done" => true})),
+          cast_atomic?: false
+        )
+      )
+    end
+
+    update :append do
+      change(atomic_update(:tags, expr(array_append(tags, "extra")), cast_atomic?: false))
+    end
+
+    update :replace do
+      change(atomic_update(:tags, expr(array_replace_at(tags, 0, "first")), cast_atomic?: false))
+      change(atomic_update(:details, expr(map_remove(details, "nested")), cast_atomic?: false))
+    end
+
+    update :remove do
+      change(atomic_update(:tags, expr(array_remove(tags, "extra")), cast_atomic?: false))
+    end
+
     update :edit do
       change(optimistic_lock(:revision))
     end

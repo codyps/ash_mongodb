@@ -63,4 +63,27 @@ defmodule RoadmapTest do
       })
     end
   end
+
+  test "array, positional and nested map changes compose on stale inputs" do
+    row =
+      Ash.create!(Inventory, %{
+        details: %{"keep" => 1},
+        lines: [%{"sku" => "A"}, %{"sku" => "B"}, %{"sku" => "A"}]
+      })
+
+    changed = Ash.update!(row, %{tag: "$literal"}, action: :patch)
+    assert changed.tags == ["$literal"]
+    assert changed.details == %{"keep" => 1, "nested" => %{"status" => "$literal"}}
+    assert Enum.map(changed.lines, & &1["done"]) == [true, nil, true]
+    refute AshMongoDB.changed?(Ash.update!(row, %{tag: "$literal"}, action: :patch))
+    assert %{tags: ["$literal", "extra"]} = Ash.update!(row, %{}, action: :append)
+
+    assert %{tags: ["first", "extra"], details: %{"keep" => 1} = d} =
+             Ash.update!(row, %{}, action: :replace)
+
+    refute Map.has_key?(d, "nested")
+
+    assert [%{tags: ["first"]}] =
+             Ash.bulk_update!(Inventory, :remove, %{}, strategy: :atomic, return_records?: true).records
+  end
 end
