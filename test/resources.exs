@@ -10,6 +10,7 @@ defmodule TestDomain do
     resource(ScopedItem)
     resource(ArchivedAuthor)
     resource(AuditItem)
+    resource(Measurement)
   end
 end
 
@@ -406,5 +407,56 @@ defmodule AuditItem do
     field_policy :* do
       authorize_if(always())
     end
+  end
+end
+
+defmodule Coordinates do
+  use Ash.Type
+  def storage_type(_), do: :map
+  def composite?(_), do: true
+  def composite_types(_), do: [{:x, :east, :integer, []}, {:y, :integer, []}]
+  def cast_input(%{x: _, y: _} = v, _), do: {:ok, v}
+  def cast_input(nil, _), do: {:ok, nil}
+  def cast_input(_, _), do: :error
+  def dump_to_native(%{x: x, y: y}, _), do: {:ok, {x, y}}
+  def dump_to_native(nil, _), do: {:ok, nil}
+  def cast_stored({x, y}, _), do: {:ok, %{x: x, y: y}}
+  def cast_stored(nil, _), do: {:ok, nil}
+end
+
+defmodule Measurement do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("measurements")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:point, Coordinates, public?: true)
+
+    attribute(:span, :range,
+      public?: true,
+      constraints: [inner_type: :integer, allow_empty?: true]
+    )
+
+    attribute(:amount, :integer, public?: true)
+  end
+
+  calculations do
+    calculate(
+      :computed,
+      Coordinates,
+      expr(composite_type(%{x: amount, y: amount + 1}, Coordinates))
+    )
+
+    calculate(:lo, :integer, expr(range_lower(span)))
+    calculate(:hi, :integer, expr(range_upper(span)))
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
   end
 end

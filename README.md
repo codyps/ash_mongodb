@@ -267,6 +267,8 @@ ExUnit.after_suite(fn _ -> :ok = AshMongoDB.Sandbox.drain() end)
 
 ## Expression and storage boundaries
 
+Composite Ash types store tuples as BSON documents using their declared component names and storage aliases. Use `point[:x]` in filters and `composite_type(%{x: amount, y: amount + 1}, Coordinates)` in calculations. Ash ranges support `range_contains`, `range_overlaps`, `range_adjacent`, `range_lower` and `range_upper`. UTC range boundaries use integer microseconds. Extracting an endpoint as a BSON date has millisecond precision.
+
 In addition to arithmetic, comparisons and boolean logic, the compiler supports array membership, intersection and indexing, map paths, string search and splitting, nil-aware comparisons and date arithmetic. See [the extended integration tests](test/extended_test.exs) for examples. MongoDB dates retain millisecond precision. The tests cover UTC and naive timestamps, dates, decimals, arrays, maps, UUIDs and scalar attributes.
 
 Standalone calculations can use a collectionless aggregation. Supported `type` expressions such as `type(amount, :string)` use database conversions. Case-insensitive matching uses MongoDB lowercasing with ASCII semantics. This does not configure collation or case-insensitive unique indexes. Trusted expression fragments can use a single operator and placeholders, for example `fragment("$abs(?)", score)`. Keep operator templates in application code.

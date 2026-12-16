@@ -22,6 +22,10 @@ defmodule AshMongoDB.Functions do
     if op == :date_add, do: compile(:start_of_day, [dt]), else: dt
   end
 
+  def compile(op, args)
+      when op in [:range_lower, :range_upper, :range_adjacent, :range_overlaps, :range_contains],
+      do: AshMongoDB.Ranges.compile(op, args)
+
   def compile(:now, []), do: "$$NOW"
   def compile(:today, []), do: compile(:start_of_day, ["$$NOW"])
 

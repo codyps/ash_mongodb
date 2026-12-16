@@ -402,6 +402,20 @@ defmodule AshMongoDB.Pipeline do
     end
   end
 
+  defp expr(r, %{
+         __operator__?: true,
+         operator: op,
+         left: %Ref{attribute: %{type: t, constraints: c}} = ref,
+         right: v
+       })
+       when op in [:==, :!=] and is_atom(t) and is_map(v) and not is_struct(v) do
+    if Ash.Type.composite?(t, c) do
+      operation(r, op, [ref, %Ash.Query.Function.CompositeType{arguments: [v, t, c]}])
+    else
+      operation(r, op, [ref, v])
+    end
+  end
+
   defp expr(r, %{__operator__?: true, operator: op, left: x, right: y}),
     do: operation(r, op, [x, y])
 
@@ -425,6 +439,39 @@ defmodule AshMongoDB.Pipeline do
 
     {steps, %{op => args}}
   end
+
+  defp expr(r, %Ash.Query.Function.CompositeType{arguments: [values, t, c]}) do
+    {pairs, stages} =
+      Document.composite_fields(t, c)
+      |> Enum.with_index()
+      |> Enum.map_reduce([], fn {{name, key, _, _}, i}, acc ->
+        item = if is_tuple(values), do: elem(values, i), else: Map.fetch!(values, name)
+        {steps, value} = expr(r, item)
+        {{key, value}, acc ++ steps}
+      end)
+
+    {stages, Map.new(pairs)}
+  end
+
+  defp expr(r, %Ash.Query.Function.GetPath{
+         arguments: [%Ref{attribute: %{type: t, constraints: c}} = ref, [key | rest]]
+       })
+       when is_atom(t) do
+    key =
+      if Ash.Type.composite?(t, c) do
+        {_, source, _, _} = List.keyfind(Document.composite_fields(t, c), key, 0)
+        source
+      else
+        key
+      end
+
+    operation(r, :get_path, [ref, [key | rest]])
+  end
+
+  defp expr(r, %Ash.Query.Function.RangeContains{arguments: [x, %DateTime{} = date]}),
+    do: operation(r, :range_contains, [x, AshMongoDB.Ranges.bound(date)])
+
+  defp expr(_, %Ash.Range{} = v), do: {[], literal(AshMongoDB.Ranges.dump(v))}
 
   defp expr(r, %Ash.Query.Function.Type{arguments: [x, t | _]}) do
     {st, v} = expr(r, x)
@@ -575,7 +622,7 @@ defmodule AshMongoDB.Pipeline do
     :if => "$cond"
   }
   @supported Map.keys(@operators) ++
-               ~w(|| && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
+               ~w(composite_type range_lower range_upper range_contains range_overlaps range_adjacent || && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
   defp fragment_operator([{:raw, "($" <> _} | _] = parts) do
     template =
       Enum.map_join(parts, fn
@@ -611,6 +658,7 @@ defmodule AshMongoDB.Pipeline do
              DateTime,
              NaiveDateTime,
              Decimal,
+             Ash.Range,
              Ash.CiString,
              MapSet,
              Duration

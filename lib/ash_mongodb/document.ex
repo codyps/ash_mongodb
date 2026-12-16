@@ -47,8 +47,46 @@ defmodule AshMongoDB.Document do
 
   defp encode(a, v) do
     {:ok, value} = Ash.Type.dump_to_native(a.type, v, a.constraints)
-    value
+    native(a.type, a.constraints, value)
   end
+
+  def composite_fields(type, constraints) do
+    Ash.Type.composite_types(type, constraints)
+    |> Enum.map(fn
+      {k, t, c} -> {k, to_string(k), Ash.Type.get_type(t), c}
+      {k, source, t, c} -> {k, to_string(source), Ash.Type.get_type(t), c}
+    end)
+  end
+
+  defp native(_, _, nil), do: nil
+  defp native(_, _, %Ash.Range{} = value), do: AshMongoDB.Ranges.dump(value)
+  defp native({:array, t}, c, vs), do: Enum.map(vs, &native(t, c[:items] || [], &1))
+
+  defp native(t, c, v) when is_tuple(v) do
+    fields = composite_fields(t, c)
+    if length(fields) != tuple_size(v), do: raise(ArgumentError, "wrong composite arity")
+
+    Enum.zip(fields, Tuple.to_list(v))
+    |> Map.new(fn {{_, key, type, opts}, item} -> {key, native(type, opts, item)} end)
+  end
+
+  defp native(_, _, v), do: v
+
+  defp stored(_, _, nil), do: nil
+  defp stored(Ash.Type.Range, c, v), do: AshMongoDB.Ranges.load(v, c)
+  defp stored({:array, t}, c, vs), do: Enum.map(vs, &stored(t, c[:items] || [], &1))
+
+  defp stored(t, c, v) when is_map(v) and not is_struct(v) do
+    if Ash.Type.composite?(t, c) do
+      composite_fields(t, c)
+      |> Enum.map(fn {_, key, type, opts} -> stored(type, opts, v[key]) end)
+      |> List.to_tuple()
+    else
+      v
+    end
+  end
+
+  defp stored(_, _, v), do: v
 
   def cast(_, nil), do: nil
   def cast(%{type: Ash.Type.Date}, %DateTime{} = d), do: DateTime.to_date(d)
@@ -60,7 +98,9 @@ defmodule AshMongoDB.Document do
   def cast(%{type: t}, v) when t in [Ash.Type.UUID, Ash.Type.UUIDv7], do: v
 
   def cast(a, v) do
-    {:ok, value} = Ash.Type.cast_stored(a.type, v, a.constraints || [])
+    {:ok, value} =
+      Ash.Type.cast_stored(a.type, stored(a.type, a.constraints || [], v), a.constraints || [])
+
     value
   end
 
