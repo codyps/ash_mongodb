@@ -3,6 +3,17 @@ defmodule AshMongoDB.Sharding do
   alias AshMongoDB.{DataLayer, Connection, Document, Schema, Migrations}
   alias Ash.Resource.Info
 
+  # The session layer drops top-level nil options before BSON encoding.
+  # Zone removal requires an explicit BSON null on the wire.
+  defmodule Unassigned do
+    @moduledoc false
+    defstruct []
+  end
+
+  defimpl Mongo.Encoder, for: Unassigned do
+    def encode(_), do: nil
+  end
+
   def key(r) do
     spec = Spark.Dsl.Extension.get_opt(r, [:mongodb], :shard_key, [])
 
@@ -130,7 +141,7 @@ defmodule AshMongoDB.Sharding do
           updateZoneKeyRange: ns,
           min: Enum.zip(fields, min),
           max: Enum.zip(fields, max),
-          zone: zone
+          zone: zone || %Unassigned{}
         ],
         database: "admin"
       )

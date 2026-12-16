@@ -60,6 +60,7 @@ defmodule AdvancedStorageTest do
 
   test "sharding checks ordered unique prefixes and refuses replica sets" do
     alias AshMongoDB.Sharding
+    assert %{"zone" => nil} = BSON.decode(BSON.encode(%{zone: %Sharding.Unassigned{}}))
     assert [{"_id", 1}] = Sharding.key(FastItem)
 
     assert :ok =
