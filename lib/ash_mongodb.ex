@@ -1,6 +1,28 @@
 defmodule AshMongoDB do
-  @moduledoc "Inspection helpers for trusted Ash queries."
+  @moduledoc "Combined aggregates and inspection helpers for MongoDB queries."
   alias AshMongoDB.{Connection, DataLayer, Pipeline}
+
+  @doc """
+  Preserve combined branches through Ash's standalone aggregate dispatch.
+  Call after building the combination and before Ash.count/2, Ash.sum/3 or
+  Ash.aggregate/3. The outer query still runs through Ash aggregate actions.
+  """
+  def for_aggregate(%Ash.Query{combination_of: []} = query), do: query
+
+  def for_aggregate(%Ash.Query{} = query) do
+    Ash.Query.set_context(query, %{data_layer: %{mongo_aggregate_branches: query.combination_of}})
+  end
+
+  @doc "Count results, retaining duplicate rows in union_all branches."
+  def count(query, opts \\ []), do: Ash.count(for_aggregate(Ash.Query.new(query)), opts)
+  def count!(query, opts \\ []), do: Ash.count!(for_aggregate(Ash.Query.new(query)), opts)
+
+  @doc "Run standalone aggregates on a MongoDB query, including combined reads."
+  def aggregate(query, aggregates, opts \\ []),
+    do: Ash.aggregate(for_aggregate(Ash.Query.new(query)), aggregates, opts)
+
+  def aggregate!(query, aggregates, opts \\ []),
+    do: Ash.aggregate!(for_aggregate(Ash.Query.new(query)), aggregates, opts)
 
   @doc "Compile a query without executing it. This does not run Ash action authorization."
   def pipeline(%Ash.Query{} = query) do

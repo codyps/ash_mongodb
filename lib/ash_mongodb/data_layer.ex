@@ -61,6 +61,7 @@ defmodule AshMongoDB.DataLayer do
       resource: r,
       domain: domain,
       combinations: [],
+      aggregate_branches: nil,
       filter: nil,
       select: nil,
       distinct: [],
@@ -98,7 +99,8 @@ defmodule AshMongoDB.DataLayer do
       {:ok,
        %{
          q
-         | timeout: get_in(ctx, [:data_layer, :timeout]) || (ctx[:action] && ctx.action.timeout)
+         | aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),
+           timeout: get_in(ctx, [:data_layer, :timeout]) || (ctx[:action] && ctx.action.timeout)
        }}
 
   def filter(q, f, _), do: {:ok, merge_filter(q, f)}
@@ -150,10 +152,29 @@ defmodule AshMongoDB.DataLayer do
 
   def run_aggregate_query(q, aggs, r) do
     Operation.run(r, :aggregate, fn ->
-      {p, _} = Pipeline.build(q)
-      aggregate_results(r, q, p, aggs)
+      with {:ok, query} <- aggregate_query(q) do
+        {p, _} = Pipeline.build(query)
+        aggregate_results(r, query, p, aggs)
+      end
     end)
   end
+
+  # Ash 3.42 reconstructs the outer query for aggregates, omitting combination_of.
+  # Compile only the missing branches. Retain the authorized outer filter,
+  # ordering, tenant, distinct and pagination already supplied by Ash.
+  defp aggregate_query(%{combinations: [], aggregate_branches: [_ | _] = branches} = q) do
+    inner =
+      q.resource
+      |> Ash.Query.new(domain: q.domain)
+      |> Ash.Query.set_tenant(q.tenant)
+      |> Ash.Query.combination_of(branches)
+
+    with {:ok, compiled} <- Ash.Query.data_layer_query(inner) do
+      {:ok, %{q | combinations: compiled.combinations}}
+    end
+  end
+
+  defp aggregate_query(q), do: {:ok, q}
 
   def run_query_with_lateral_join(q, parents, r, path) do
     Operation.run(r, :lateral, fn ->

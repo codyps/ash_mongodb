@@ -29,6 +29,11 @@ defmodule CombinationTest do
       query = combined(branches)
       assert Enum.map(Ash.read!(query), & &1.score) == scores
 
+      assert AshMongoDB.count!(query) == length(scores)
+
+      assert AshMongoDB.aggregate!(query, [{:total, :sum, field: :score}, {:rows, :count}]) ==
+               %{total: Enum.sum(scores), rows: length(scores)}
+
       assert Ash.read!(query, action: :paged, page: [limit: 1, count: true]).count ==
                length(scores)
     end
@@ -41,6 +46,20 @@ defmodule CombinationTest do
       |> Ash.Query.load(:double)
 
     assert [%{double: 4}, %{double: 8}] = Ash.read!(query)
+  end
+
+  test "standalone aggregate branches honor outer filtering, offset and limit" do
+    q =
+      combined([C.union_all(filter: expr(score >= 2))])
+      |> Ash.Query.filter(score >= 2)
+      |> Ash.Query.offset(1)
+      |> Ash.Query.limit(2)
+
+    assert {:ok, 2} = AshMongoDB.count(q)
+    assert {:ok, %{total: 5}} = AshMongoDB.aggregate(q, {:total, :sum, field: :score})
+    assert 5 == q |> AshMongoDB.for_aggregate() |> Ash.sum!(:score)
+    assert AshMongoDB.count!(Author) == 4
+    assert 0 == AshMongoDB.count!(combined([C.intersect(filter: expr(score > 3))]))
   end
 
   test "inspect a pipeline and run MongoDB explain without changing records" do
