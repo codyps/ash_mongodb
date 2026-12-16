@@ -30,9 +30,15 @@ defmodule Bench.Model do
         attribute(:score, :integer, allow_nil?: false, public?: true)
       end
 
+      relationships do
+        has_many :members, __MODULE__ do
+          destination_attribute(:bucket)
+        end
+      end
+
       actions do
         default_accept(:*)
-        defaults([:read, :create])
+        defaults([:read, :create, :destroy])
 
         update :bump do
           change(atomic_update(:score, expr(unquote(Macro.var(:score, nil)) + 1)))
@@ -114,6 +120,31 @@ defmodule Bench do
       fn count, _ -> true = count == div(n, 10) end
     )
 
+    # The self-join can materialize a very large intermediate in Ash ETS.
+    # Keep the same workload set across adapters at each size.
+    if n <= 1000 or System.get_env("LARGE_JOIN") == "1" do
+      measure(
+        "exists",
+        samples,
+        fn r, _ ->
+          r |> Ash.Query.filter(id in [2, 3] and exists(members, score == 993)) |> Ash.read!()
+        end,
+        fn [%{id: 3}], _ -> :ok end
+      )
+    end
+
+    measure(
+      "upsert",
+      samples,
+      fn r, i ->
+        Ash.create!(r, %{id: 2, bucket: 2, score: 100 + i},
+          upsert?: true,
+          upsert_fields: [:score]
+        )
+      end,
+      fn row, i -> true = row.id == 2 and row.score == 100 + i end
+    )
+
     measure(
       "increment",
       samples,
@@ -135,9 +166,48 @@ defmodule Bench do
       end
     )
 
+    measure(
+      "update25",
+      samples,
+      fn r, _ ->
+        r
+        |> Ash.Query.filter(id > 10 and id <= 35)
+        |> Ash.bulk_update!(:bump, %{},
+          strategy: :atomic,
+          return_records?: true,
+          return_errors?: true
+        )
+      end,
+      fn %{status: :success, records: rows}, i ->
+        true = Enum.sort(Enum.map(rows, &{&1.id, &1.score})) == Enum.map(11..35, &{&1, &1 + i})
+      end
+    )
+
+    measure(
+      "destroy25",
+      samples,
+      fn r, i ->
+        low = n + 25 * (i - 1)
+        high = low + 25
+
+        r
+        |> Ash.Query.filter(id > ^low and id <= ^high)
+        |> Ash.bulk_destroy!(:destroy, %{},
+          strategy: :atomic,
+          return_records?: true,
+          return_errors?: true
+        )
+      end,
+      fn %{status: :success, records: rows}, i ->
+        true =
+          Enum.sort(Enum.map(rows, & &1.id)) == Enum.to_list((n + 25 * (i - 1) + 1)..(n + 25 * i))
+      end
+    )
+
     for r <- @resources do
-      true = Ash.count!(r) == n + 25 * (samples + 10)
+      true = Ash.count!(r) == n
       true = Ash.get!(r, 1).score == samples + 11
+      true = Ash.get!(r, 2).score == samples + 110
     end
   end
 
