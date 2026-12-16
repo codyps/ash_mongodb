@@ -1,1 +1,1 @@
-[inputs: ["mix.exs", "bench/*.exs", "{lib,test,examples}/**/*.{ex,exs}"]]
+[inputs: ["mix.exs", "bench/*.exs", "{lib,test,examples,integration}/**/*.{ex,exs}"]]

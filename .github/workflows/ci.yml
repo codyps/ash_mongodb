@@ -74,3 +74,20 @@ jobs:
         run: |
           mix deps.get --check-locked
           mix test --include vector_index test/vector_index_test.exs
+
+  cluster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18.4"
+      - name: Test failover and sharded transactions on MongoDB 8
+        run: |
+          mix deps.get --check-locked
+          mix compile --warnings-as-errors
+          bash .github/scripts/cluster.sh
