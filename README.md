@@ -523,3 +523,31 @@ Use `AshMongoDB.Geometry` for GeoJSON lines, polygons, multi-geometries and coll
 ### Multiple windows
 
 Chain `Native.window` calls with distinct names. Windows sharing ordering and partition keys use one MongoDB stage. Pass `rows: 5` for the current row and up to four preceding rows on `:avg`, `:sum`, `:min`, `:max` or population `:stddev`. Use `:lag` and `:lead` with optional positive `offset`. For a date ordering field, `:derivative` and `:integral` take a time `unit` (default `:second`) and use two rows and a cumulative frame respectively by default. Window attributes must be public, non-sensitive and unprotected. `Native.sample(query, 10)` samples filtered rows before windows. Set an explicit final sort when order matters.
+
+## Grouped reports and time series
+
+```elixir
+alias AshMongoDB.{Analytics, TimeSeries}
+
+sales = Order
+|> Analytics.group_by([:region, :product])
+|> Analytics.measure(:orders, :count)
+|> Analytics.measure(:revenue, :sum, :amount)
+
+Analytics.run!(sales, actor: actor)
+Analytics.pivot!(sales, :revenue, actor: actor)
+Analytics.facets!([sales: sales, amounts: Analytics.histogram(Order, :amount, [0, 10, 50, 100])], actor: actor)
+
+Reading
+|> Analytics.group_by(:sensor)
+|> TimeSeries.bucket(:recorded_at, :minute, step: 15)
+|> TimeSeries.average(:temperature)
+|> TimeSeries.fill(:linear)
+|> TimeSeries.run!(actor: actor)
+```
+
+Reports return maps. Measures include count (the default), sum, avg, min, max, population stddev, top or bottom values with `n: 3`, and approximate MongoDB 7 median or percentile with `p: 0.95`. Histograms take a bucket count or increasing lower-inclusive, upper-exclusive boundaries plus an overflow group called `"other"`. Facets share one source query. A pivot uses exactly two grouping fields. Group order is unspecified.
+
+Time series downsample in UTC and omit missing timestamps. Fill missing intervals between each group's first and last bucket with `:linear`, `:locf` (carry forward) or `:zero`. Bound the time range before densifying. Use `TimeSeries.time_weighted/1` after `average/2` to integrate bucket averages using trapezoids divided by elapsed time. A single observation has no elapsed interval and returns nil. Retention is configured separately through TTL or time-series collection expiry.
+
+**Execution modes.** The default performs an authorized Ash read of the report attributes and passes those projected values as literal documents to a MongoDB aggregation. It rejects inaccessible fields, more than 10,000 input records or a pipeline exceeding 12 MiB. Bound large inputs with filters. For large trusted jobs, `Analytics.run_trusted!/1` or `TimeSeries.run_trusted!/1` executes directly against the collection without an Ash action, preparations or authorization. It rejects resources with authorizers or attribute tenancy. Both modes honor query limits before grouping. Use public, non-sensitive attributes.
