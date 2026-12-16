@@ -639,11 +639,11 @@ defmodule AshMongoDB.DataLayer do
     ids = Enum.map(cs, &Document.identity(r, &1.data))
     selection = Map.put(tenant_filter(c), "_id", %{"$in" => ids})
 
-    with {:ok, matched} <- matching_keys(r, c, selection) do
+    with {:ok, matched} <- matching_documents(r, c, selection, o[:return_records?]) do
       updates =
         for row <- cs,
             id = Document.identity(r, row.data),
-            is_nil(matched) or MapSet.member?(matched, Map.take(row.data, Info.primary_key(r))) do
+            is_nil(matched) or Map.has_key?(matched, Map.take(row.data, Info.primary_key(r))) do
           [q: %{"_id" => id}, u: changes(r, row)]
         end
 
@@ -658,8 +658,20 @@ defmodule AshMongoDB.DataLayer do
             if o[:return_records?] do
               sel = %{"_id" => %{"$in" => Enum.map(updates, & &1[:q]["_id"])}}
 
-              with {:ok, docs} <- fetch(r, [%{"$match" => sel}] ++ projection(r, o), c),
-                   do: {:ok, Enum.map(docs, &Document.load(r, &1))}
+              with {:ok, docs} <- fetch(r, [%{"$match" => sel}], c) do
+                inputs = Map.new(cs, &{Map.take(&1.data, Info.primary_key(r)), &1})
+
+                rows =
+                  for doc <- docs do
+                    key = Document.primary_key(r, doc)
+                    input = Map.fetch!(inputs, key)
+
+                    WriteResult.load(r, :update, Map.fetch!(matched, key), doc, input)
+                    |> Bulk.put_metadata(input)
+                  end
+
+                {:ok, rows}
+              end
             else
               {:ok, []}
             end
@@ -668,23 +680,20 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
-  defp matching_keys(_, %{filter: nil}, sel) when map_size(sel) == 1, do: {:ok, nil}
+  defp matching_documents(_, %{filter: nil}, sel, returning)
+       when map_size(sel) == 1 and returning != true,
+       do: {:ok, nil}
 
-  defp matching_keys(r, c, sel) do
-    p =
-      [%{"$match" => sel}] ++ Pipeline.filter(r, c.filter) ++ projection(r, %{action_select: []})
+  defp matching_documents(r, c, sel, returning) do
+    select =
+      if returning,
+        do: [],
+        else: [%{"$project" => Map.new(Info.primary_key(r), &{Document.field(r, &1), 1})}]
 
-    with {:ok, docs} <- fetch(r, p, c), do: {:ok, MapSet.new(docs, &Document.primary_key(r, &1))}
-  end
+    p = [%{"$match" => sel}] ++ Pipeline.filter(r, c.filter) ++ select
 
-  defp projection(r, o) do
-    case o[:action_select] do
-      nil ->
-        []
-
-      fields ->
-        [%{"$project" => Map.new(fields ++ Info.primary_key(r), &{Document.field(r, &1), 1})}]
-    end
+    with {:ok, docs} <- fetch(r, p, c),
+         do: {:ok, Map.new(docs, &{Document.primary_key(r, &1), &1})}
   end
 
   defp tenant_filter(c) do
@@ -715,8 +724,8 @@ defmodule AshMongoDB.DataLayer do
 
   def update(r, c) do
     Operation.run(r, :update, fn ->
-      with {:ok, res} <- modify(r, c, selector(r, c)) do
-        if res.value, do: {:ok, Document.load(r, res.value)}, else: stale(r, c)
+      with {:ok, row} <- update_returning(r, c, selector(r, c)) do
+        if row, do: {:ok, row}, else: stale(r, c)
       end
     end)
   end
@@ -755,24 +764,101 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
-  # Ash also dispatches single-record atomic actions through update_query.
-  # One findAndModify avoids a transaction conflict between concurrent increments.
   defp write_one(kind, r, c, match, o) do
-    result =
-      case kind do
-        :update ->
-          with {:ok, res} <- modify(r, c, match, o), do: {:ok, res.value}
+    cond do
+      !o[:return_records?] ->
+        with {:ok, _} <- mutate(kind, r, c, match), do: :ok
 
-        :destroy ->
-          Mongo.find_one_and_delete(repo(r), source(r), match, returning_options(r, c, o))
-      end
+      kind == :update ->
+        with {:ok, row} <- update_returning(r, c, match),
+             do: {:ok, Enum.map(List.wrap(row), &Bulk.put_metadata(&1, c))}
 
-    with {:ok, doc} <- result do
-      if o[:return_records?] do
-        {:ok, Enum.map(List.wrap(doc), &Bulk.put_metadata(Document.load(r, &1), c))}
+      true ->
+        with {:ok, doc} <- Mongo.find_one_and_delete(repo(r), source(r), match, opts(r, c)) do
+          {:ok,
+           for(
+             d <- List.wrap(doc),
+             do: WriteResult.load(r, :destroy, d, nil, c) |> Bulk.put_metadata(c)
+           )}
+        end
+    end
+  end
+
+  # Literal assignments can reconstruct the post-image from a single findAndModify.
+  defp update_returning(r, %{atomics: []} = c, match) do
+    with {:ok, res} <-
+           Mongo.find_one_and_update(
+             repo(r),
+             source(r),
+             match,
+             changes(r, c),
+             [return_document: :before] ++ opts(r, c)
+           ) do
+      if res.value do
+        current = Map.merge(res.value, bson_document(Document.dump(r, c.attributes)))
+        {:ok, WriteResult.load(r, :update, res.value, current, c)}
       else
-        :ok
+        {:ok, nil}
       end
+    end
+  end
+
+  defp update_returning(r, c, match) do
+    [%{"$set" => fields}] = changes(r, c)
+    update_expression(r, c, match, Map.keys(fields), 32)
+  end
+
+  # MongoDB returns only one image. Guard the pre-read of expression targets
+  # so a concurrent write cannot invalidate the reported delta. Only retry
+  # a confirmed miss, never a write with an uncertain result.
+  defp update_expression(r, c, match, keys, left) do
+    projection = Map.new(keys, &{&1, 1})
+
+    case Mongo.find_one(repo(r), source(r), match, [projection: projection] ++ opts(r, c)) do
+      nil ->
+        {:ok, nil}
+
+      {:error, _} = error ->
+        error
+
+      old ->
+        guarded =
+          if in_transaction?(r) or keys == [] do
+            match
+          else
+            tests =
+              Enum.flat_map(keys, fn key ->
+                type = %{"$type" => "$" <> key}
+
+                case Map.fetch(old, key) do
+                  :error ->
+                    [%{"$eq" => [type, "missing"]}]
+
+                  {:ok, value} ->
+                    literal = %{"$literal" => value}
+                    [%{"$eq" => [type, %{"$type" => literal}]}, %{"$eq" => ["$" <> key, literal]}]
+                end
+              end)
+
+            %{"$and" => [match, %{"$expr" => %{"$and" => tests}}]}
+          end
+
+        with {:ok, res} <- modify(r, c, guarded) do
+          cond do
+            res.value ->
+              before = res.value |> Map.drop(keys) |> Map.merge(Map.take(old, keys))
+              {:ok, WriteResult.load(r, :update, before, res.value, c)}
+
+            guarded == match ->
+              {:ok, nil}
+
+            left > 0 ->
+              update_expression(r, c, match, keys, left - 1)
+
+            true ->
+              stale(r, c)
+          end
+        end
     end
   end
 
@@ -789,7 +875,7 @@ defmodule AshMongoDB.DataLayer do
 
       _ ->
         select =
-          if kind == :destroy && o[:return_records?],
+          if o[:return_records?],
             do: [],
             else: [%{"$project" => %{"_id" => 1}}]
 
@@ -801,7 +887,12 @@ defmodule AshMongoDB.DataLayer do
 
             with {:ok, _} <- mutate(kind, r, c, sel),
                  {:ok, rows} <- returning(kind, r, c, sel, batch, o) do
-              records = Enum.map(rows, &Bulk.put_metadata(Document.load(r, &1, extras), c))
+              records =
+                Enum.zip_with(batch, rows, fn old, doc ->
+                  WriteResult.load(r, kind, old, if(kind == :update, do: doc), c, extras)
+                  |> Bulk.put_metadata(c)
+                end)
+
               {:cont, {:ok, [records | acc]}}
             else
               error -> {:halt, error}
@@ -829,27 +920,20 @@ defmodule AshMongoDB.DataLayer do
         {:ok, batch}
 
       true ->
-        with {:ok, docs} <- fetch(r, [%{"$match" => sel}] ++ projection(r, o), c) do
+        with {:ok, docs} <- fetch(r, [%{"$match" => sel}], c) do
           by_id = Map.new(docs, &{&1["_id"], &1})
           {:ok, Enum.map(batch, &Map.fetch!(by_id, &1["_id"]))}
         end
     end
   end
 
-  defp returning_options(r, c, o) do
-    case projection(r, o) do
-      [] -> opts(r, c)
-      [%{"$project" => fields}] -> [projection: fields] ++ opts(r, c)
-    end
-  end
-
-  defp modify(r, c, sel, o \\ %{}) do
+  defp modify(r, c, sel) do
     Mongo.find_one_and_update(
       repo(r),
       source(r),
       sel,
       changes(r, c),
-      [return_document: :after] ++ returning_options(r, c, o)
+      [return_document: :after] ++ opts(r, c)
     )
     |> Pipeline.translate_error(c.atomics)
   end

@@ -12,7 +12,12 @@ defmodule AshMongoDB.MixProject do
         links: %{"GitHub" => "https://github.com/codyps/ash_mongodb"}
       ],
       elixir: "~> 1.18",
-      deps: [{:telemetry, "~> 1.2"}, {:ash, "~> 3.42.1"}, {:mongodb_driver, "~> 1.6.4"}]
+      deps: [
+        {:simple_sat, "~> 0.1.1", only: :test},
+        {:telemetry, "~> 1.2"},
+        {:ash, "~> 3.42.1"},
+        {:mongodb_driver, "~> 1.6.4"}
+      ]
     ]
   end
 

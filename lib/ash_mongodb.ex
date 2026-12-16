@@ -35,7 +35,12 @@ defmodule AshMongoDB do
   reloading it. Bulk upserts need `return_records?: true`.
   """
   @spec upsert_changed?(Ash.Resource.Record.t()) :: boolean() | nil
-  def upsert_changed?(record), do: Ash.Resource.get_metadata(record, :upsert_changed?)
+  def upsert_changed?(record) do
+    case write_result(record) do
+      %{operation: :upsert, changed?: changed} -> changed
+      _ -> nil
+    end
+  end
 
   @doc """
   Preserve combined branches through Ash's standalone aggregate dispatch.

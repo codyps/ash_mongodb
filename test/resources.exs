@@ -9,6 +9,7 @@ defmodule TestDomain do
     resource(TenantItem)
     resource(ScopedItem)
     resource(ArchivedAuthor)
+    resource(AuditItem)
   end
 end
 
@@ -359,5 +360,47 @@ defmodule ArchivedAuthor do
   actions do
     default_accept(:*)
     defaults([:read, :create])
+  end
+end
+
+defmodule AuditItem do
+  use Ash.Resource,
+    domain: TestDomain,
+    data_layer: AshMongoDB.DataLayer,
+    authorizers: [Ash.Policy.Authorizer]
+
+  mongodb do
+    repo(TestRepo)
+    collection("audit_items")
+    previous_values([:secret, :guarded, :value, :internal])
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:secret, :string, public?: true, sensitive?: true)
+    attribute(:guarded, :string, public?: true)
+    attribute(:internal, :string, default: "hidden")
+    attribute(:value, :integer, public?: true, source: :stored)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :update, :destroy])
+  end
+
+  policies do
+    policy always() do
+      authorize_if(always())
+    end
+  end
+
+  field_policies do
+    field_policy :guarded do
+      forbid_if(always())
+    end
+
+    field_policy :* do
+      authorize_if(always())
+    end
   end
 end

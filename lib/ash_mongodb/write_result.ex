@@ -7,6 +7,7 @@ defmodule AshMongoDB.WriteResult do
   alias Ash.Resource.Info
   alias AshMongoDB.Document
 
+  @derive {Inspect, except: [:previous_values]}
   defstruct [
     :operation,
     :outcome,
@@ -96,7 +97,10 @@ defmodule AshMongoDB.WriteResult do
           %{}
       end
 
-    Ash.Resource.set_metadata(record, Map.put(metadata, :write_result, result))
+    # Ash 3.42 restores the input __metadata__ on ordinary updates. Keep
+    # the result in the adapter context, which survives that replacement.
+    record = Ash.Resource.set_metadata(record, metadata)
+    %{record | __meta__: %{record.__meta__ | context: %{ash_mongodb: result}}}
   end
 
   defp inserted_id(r, record, names) do
@@ -115,8 +119,8 @@ defmodule AshMongoDB.WriteResult do
     metadata = record.__metadata__ || %{}
 
     result =
-      case {record.__meta__.state, metadata[:write_result]} do
-        {:deleted, %__MODULE__{outcome: :deleted} = deleted} ->
+      case {record.__meta__.state, record.__meta__.context} do
+        {:deleted, %{ash_mongodb: %__MODULE__{outcome: :deleted} = deleted}} ->
           deleted
 
         {:deleted, _} ->
@@ -133,14 +137,20 @@ defmodule AshMongoDB.WriteResult do
             }
           end
 
-        {_, result} ->
+        {_, %{ash_mongodb: %__MODULE__{} = result}} ->
           result
+
+        _ ->
+          nil
       end
 
     if result do
       index =
-        metadata[:bulk_create_index] || metadata[:bulk_update_index] ||
-          metadata[:bulk_destroy_index]
+        case result.operation do
+          :update -> metadata[:bulk_update_index]
+          :destroy -> metadata[:bulk_destroy_index]
+          _ -> metadata[:bulk_create_index]
+        end
 
       %{result | input_index: index}
     end

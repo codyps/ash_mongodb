@@ -80,4 +80,73 @@ defmodule WriteResultTest do
              modified_count: 0
            } = write_result(skip)
   end
+
+  test "previous values are opt-in, use Ash names and exclude hidden fields" do
+    first = Ash.create!(AuditItem, %{secret: "s", guarded: "g", value: 2}, authorize?: false)
+    assert :internal not in write_result(first).changed_fields
+    second = Ash.update!(first, %{secret: "x", guarded: "y", value: 3}, authorize?: false)
+
+    assert %{changed_fields: [:value], previous_values: %{value: 2}} =
+             result = write_result(second)
+
+    assert result.previous_values == %{value: 2}
+    assert is_nil(changed?(second, :secret))
+    assert is_nil(changed?(second, :guarded))
+    third = Ash.update!(second, %{secret: "z"}, authorize?: false)
+    assert changed?(third)
+    assert write_result(third).changed_fields == []
+  end
+
+  test "updates compare the stored image even when the input is stale" do
+    a = Ash.create!(Author, %{name: "a", score: 1})
+    b = Ash.update!(a, %{name: "b", score: 2})
+    assert write_result(b).previous_values == %{score: 1}
+    assert :name in write_result(b).changed_fields
+    assert outcome(Ash.update!(a, %{score: 2})) == :unchanged
+    row = Ash.update!(a, %{}, action: :bump)
+    assert row.score == 4
+
+    assert %{operation: :update, outcome: :updated, previous_values: %{score: 2}} =
+             write_result(row)
+
+    deleted = Ash.destroy!(row, return_destroyed?: true)
+    assert %{operation: :destroy, outcome: :deleted, deleted_count: 1} = write_result(deleted)
+  end
+
+  test "concurrent increments each report their own pre-image" do
+    a = Ash.create!(Author, %{name: "counter"})
+
+    rows =
+      1..8
+      |> Enum.map(fn _ -> Task.async(fn -> Ash.update!(a, %{}, action: :bump) end) end)
+      |> Task.await_many()
+
+    assert Enum.sort(Enum.map(rows, & &1.score)) == Enum.to_list(2..16//2)
+    for row <- rows, do: assert(write_result(row).previous_values == %{score: row.score - 2})
+  end
+
+  test "atomic query writes and heterogeneous batches track each stored row" do
+    a = Ash.create!(Author, %{name: "a", score: 1})
+    b = Ash.create!(Author, %{name: "b", score: 2})
+
+    result =
+      Ash.update_many!(
+        [{b.id, %{score: 2}}, {a.id, %{score: 3}}],
+        Author,
+        :update,
+        [strategy: :atomic] ++ @opts
+      )
+
+    assert %{updated: 1, unchanged: 1} = bulk_summary(result)
+    opts = [strategy: :atomic] ++ @opts
+    updates = Ash.bulk_update!(Author, :bump, %{}, opts)
+    assert %{updated: 2} = bulk_summary(updates)
+
+    for row <- updates.records,
+        do: assert(write_result(row).previous_values.score == row.score - 2)
+
+    deletes = Ash.bulk_destroy!(Author, :destroy, %{}, opts)
+    assert %{deleted: 2, failed: 0} = bulk_summary(deletes)
+    for row <- deletes.records, do: assert(write_result(row).previous_values.score == row.score)
+  end
 end
