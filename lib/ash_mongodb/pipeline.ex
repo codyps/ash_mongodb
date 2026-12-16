@@ -21,13 +21,68 @@ defmodule AshMongoDB.Pipeline do
 
   defp combinations(%{combinations: []}), do: []
 
+  defp combinations(%{resource: r, combinations: branches, tenant: tenant} = q) do
+    scope =
+      if tenant && Info.multitenancy_strategy(r) == :attribute do
+        {m, f, a} = Info.multitenancy_parse_attribute(r)
+        guard = Document.dump(r, [{Info.multitenancy_attribute(r), apply(m, f, [tenant | a])}])
+        [%{"$match" => guard}]
+      else
+        []
+      end
+
+    if DataLayer.in_transaction?(r) do
+      # $unionWith is forbidden inside a transaction. Materialize just
+      # the IDs, then recover full documents from the same snapshot.
+      {facets, ids} =
+        branches
+        |> Enum.with_index()
+        |> Enum.reduce({%{}, nil}, fn {{op, branch}, i}, {facets, left} ->
+          key = "branch#{i}"
+          {stages, _} = build(branch)
+          right = "$" <> key <> "._id"
+
+          combined =
+            case op do
+              :base -> right
+              :union_all -> %{"$concatArrays" => [left, right]}
+              :union -> %{"$setUnion" => [left, right]}
+              :intersect -> %{"$setIntersection" => [left, right]}
+              :except -> %{"$setDifference" => [left, right]}
+            end
+
+          {Map.put(facets, key, stages ++ [%{"$project" => %{"_id" => 1}}]), combined}
+        end)
+
+      scope ++
+        [
+          %{"$facet" => facets},
+          %{"$project" => %{"ids" => ids}},
+          %{"$unwind" => "$ids"},
+          %{
+            "$lookup" => %{
+              "from" => DataLayer.source(r),
+              "localField" => "ids",
+              "foreignField" => "_id",
+              "as" => "rows"
+            }
+          },
+          %{"$unwind" => "$rows"},
+          %{"$replaceWith" => "$rows"}
+        ]
+    else
+      union_stages(q, scope)
+    end
+  end
+
   # Branches retain the source row for outer filters, ordering and calculations.
   # Track membership separately so repeated rows on one side cannot fake an intersection.
-  defp combinations(%{resource: r, combinations: [{:base, base} | rest]}) do
+  defp union_stages(%{resource: r, combinations: [{:base, base} | rest]}, scope) do
     {start, _} = build(base)
 
-    Enum.reduce(rest, start, fn {op, branch}, left ->
+    Enum.reduce(rest, scope ++ start, fn {op, branch}, left ->
       {right, _} = build(branch)
+      right = scope ++ right
       collection = DataLayer.source(r)
 
       if op == :union_all do

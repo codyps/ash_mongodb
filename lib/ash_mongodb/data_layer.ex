@@ -27,8 +27,10 @@ defmodule AshMongoDB.DataLayer do
   def source(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection)
   defp opts(r, scope), do: Connection.options(r, scope)
 
+  def functions(_), do: [Ash.Query.Function.RequiredError]
+
   def can?(_, {:lock, :for_update}), do: true
-  def can?(r, :combine), do: Info.multitenancy_strategy(r) != :attribute
+  def can?(_, :combine), do: true
 
   def can?(r, {:combine, op}),
     do: can?(r, :combine) and op in [:base, :union, :union_all, :intersect, :except]
@@ -58,7 +60,7 @@ defmodule AshMongoDB.DataLayer do
 
   def can?(_, feature),
     do:
-      feature in ~w(calculate through_relationship update_many action_select multitenancy select distinct distinct_sort async_engine timeout bulk_upsert_return_skipped composite_primary_key read create update destroy upsert bulk_create update_query destroy_query changeset_filter expr_error transact filter boolean_filter sort limit offset nested_expressions aggregate_filter aggregate_sort expression_calculation expression_calculation_sort)a
+      feature in ~w(calculate through_relationship update_many action_select multitenancy select distinct distinct_sort async_engine timeout bulk_upsert_return_skipped composite_primary_key read create update destroy upsert bulk_create update_query destroy_query changeset_filter required_error expr_error transact filter boolean_filter sort limit offset nested_expressions aggregate_filter aggregate_sort expression_calculation expression_calculation_sort)a
 
   def resource_to_query(r, domain),
     do: %{
@@ -95,8 +97,8 @@ defmodule AshMongoDB.DataLayer do
 
   def combination_of(_, _, _), do: {:error, "a base query must come first"}
 
-  def lock(%{combinations: []} = q, :for_update, _), do: {:ok, %{q | lock: :for_update}}
-  def lock(_, _, _), do: {:error, ArgumentError.exception("MongoDB cannot lock a combined query")}
+  def lock(q, :for_update, _), do: {:ok, %{q | lock: :for_update}}
+  def lock(_, _, _), do: {:error, ArgumentError.exception("unsupported MongoDB lock")}
 
   def set_tenant(_, q, tenant), do: {:ok, %{q | tenant: tenant}}
   def select(q, s, _), do: {:ok, %{q | select: s}}
@@ -108,7 +110,8 @@ defmodule AshMongoDB.DataLayer do
       {:ok,
        %{
          q
-         | lock_context: get_in(ctx, [:data_layer, :mongo_lock]),
+         | tenant: Ash.ToTenant.to_tenant(get_in(ctx, [:private, :tenant]), q.resource),
+           lock_context: get_in(ctx, [:data_layer, :mongo_lock]),
            aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),
            timeout: get_in(ctx, [:data_layer, :timeout]) || (ctx[:action] && ctx.action.timeout)
        }}
@@ -746,10 +749,13 @@ defmodule AshMongoDB.DataLayer do
   def destroy_query(q, c, r, o),
     do: Operation.run(r, :destroy_query, fn -> write_query(:destroy, q, c, r, o) end)
 
-  defp write_query(_, %{combinations: [_ | _]}, _, _, _),
-    do: {:error, "combined MongoDB queries are read-only"}
+  defp write_query(kind, %{combinations: [_ | _]} = q, c, r, o) do
+    atomic(r, fn -> do_write_query(kind, q, c, r, o) end)
+  end
 
-  defp write_query(kind, q, c, r, o) do
+  defp write_query(kind, q, c, r, o), do: do_write_query(kind, q, c, r, o)
+
+  defp do_write_query(kind, q, c, r, o) do
     c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
     {pipeline, extras} = Pipeline.build(merge_filter(q, c.filter))
     guard = tenant_filter(c)
@@ -883,6 +889,7 @@ defmodule AshMongoDB.DataLayer do
 
         with {:ok, docs} <- fetch(r, pipeline ++ select, c) do
           docs
+          |> Stream.uniq_by(& &1["_id"])
           |> Stream.chunk_every(1000)
           |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
             sel = %{"_id" => %{"$in" => Enum.map(batch, & &1["_id"])}}

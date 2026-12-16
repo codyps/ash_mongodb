@@ -102,4 +102,13 @@ defmodule OperationTest do
     assert_received {%{attempt: 2, write_conflicts: 1}, %{kind: :transaction, resource: Author}}
     assert_received {%{write_conflicts: 1}, %{operation: :update, status: :error}}
   end
+
+  test "required atomic attributes report the Ash field and leave the document intact" do
+    a = Ash.create!(Author, %{name: "required"})
+
+    assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.Required{field: :name}]}} =
+             Ash.update(a, %{}, action: :require_name)
+
+    assert Ash.get!(Author, a.id).name == "required"
+  end
 end

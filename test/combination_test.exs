@@ -103,4 +103,56 @@ defmodule CombinationTest do
     assert {:ok, %{"ok" => ok}} = AshMongoDB.explain(query, :execution_stats)
     assert ok == 1
   end
+
+  test "attribute tenants scope each branch before limits" do
+    for {tenant, name} <- [{"b", "A"}, {"a", "B"}, {"a", "C"}],
+        do: Ash.create!(ScopedItem, %{name: name}, tenant: tenant)
+
+    q =
+      ScopedItem
+      |> Ash.Query.combination_of([
+        C.base(sort: [name: :asc], limit: 1),
+        C.union_all(sort: [name: :asc], limit: 1)
+      ])
+
+    assert [%{name: "B"}, %{name: "B"}] = Ash.read!(q, tenant: "a")
+    assert Ash.count!(q, tenant: "a") == 2
+    assert Ash.count!(q, tenant: "missing") == 0
+  end
+
+  test "transactional combinations retain bags and lock distinct targets" do
+    assert {:ok, :done} =
+             Ash.transaction(Author, fn ->
+               q = combined([C.union_all(filter: expr(score >= 2))])
+               assert Ash.count!(q) == 5
+
+               assert Enum.map(Ash.read!(Ash.Query.lock(q, :for_update)), & &1.score) == [
+                        1,
+                        2,
+                        2,
+                        3,
+                        4
+                      ]
+
+               assert [%{score: 3}] =
+                        combined([
+                          C.union(filter: expr(score == 3)),
+                          C.except(filter: expr(score == 1)),
+                          C.intersect(filter: expr(score > 2))
+                        ])
+                        |> Ash.read!()
+
+               :done
+             end)
+  end
+
+  test "combined mutations write each matching document once" do
+    q = combined([C.union_all(filter: expr(score == 2))])
+    opts = [strategy: :atomic, return_records?: true, return_errors?: true]
+    result = Ash.bulk_update!(q, :bump, %{}, opts)
+    assert Enum.sort(Enum.map(result.records, & &1.score)) == [3, 4]
+    result = Ash.bulk_destroy!(combined([C.union(filter: expr(score == 4))]), :destroy, %{}, opts)
+    assert length(result.records) == 2
+    assert Ash.count!(Author) == 2
+  end
 end

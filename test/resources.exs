@@ -90,6 +90,10 @@ defmodule Author do
       )
     end
 
+    update :require_name do
+      change(atomic_update(:name, expr(if score > 0, do: name, else: nil)))
+    end
+
     update :bump do
       change(atomic_update(:score, expr(score + 2)))
     end
