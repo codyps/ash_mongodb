@@ -10,7 +10,8 @@ defmodule AshMongoDB.Pipeline do
     r = q.resource
 
     p =
-      combinations(q) ++
+      AshMongoDB.Native.stages(q) ++
+        combinations(q) ++
         AshMongoDB.Temporal.scope(r, q.as_of) ++
         filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
 
@@ -159,6 +160,17 @@ defmodule AshMongoDB.Pipeline do
 
   def read(q) do
     {p, extras} = build(q)
+
+    extras =
+      if match?(%{"$geoNear" => _}, q.search) do
+        [
+          {"__ash_distance", :calculations,
+           %{name: :distance_meters, load: nil, type: Ash.Type.Float, constraints: []}}
+          | extras
+        ]
+      else
+        extras
+      end
 
     fields =
       if q.select,
@@ -353,7 +365,8 @@ defmodule AshMongoDB.Pipeline do
         left: %Ref{relationship_path: [], attribute: %Ash.Resource.Attribute{name: name, type: t}},
         right: v
       })
-      when t != Ash.Type.CiString and (is_binary(v) or is_number(v) or is_boolean(v)) do
+      when t != Ash.Type.CiString and
+             (is_binary(v) or is_number(v) or is_boolean(v) or is_struct(v, BSON.ObjectId)) do
     [%{"$match" => %{Document.field(r, name) => %{"$eq" => v}}}]
   end
 
@@ -550,6 +563,7 @@ defmodule AshMongoDB.Pipeline do
   defp expr(r, %Ash.Query.Function.RangeContains{arguments: [x, %DateTime{} = date]}),
     do: operation(r, :range_contains, [x, AshMongoDB.Ranges.bound(date)])
 
+  defp expr(_, %BSON.ObjectId{} = id), do: {[], literal(id)}
   defp expr(_, %Ash.Vector{} = v), do: {[], literal(Ash.Vector.to_list(v))}
   defp expr(_, %Ash.Range{} = v), do: {[], literal(AshMongoDB.Ranges.dump(v))}
 
@@ -784,6 +798,7 @@ defmodule AshMongoDB.Pipeline do
              Decimal,
              Ash.Range,
              Ash.Vector,
+             BSON.ObjectId,
              Ash.CiString,
              MapSet,
              Duration

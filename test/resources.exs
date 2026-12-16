@@ -14,6 +14,7 @@ defmodule TestDomain do
     resource(VersionedPrice)
     resource(CatalogItem)
     resource(FastItem)
+    resource(Place)
   end
 end
 
@@ -567,5 +568,36 @@ defmodule FastItem do
     update :bump do
       change(atomic_update(:value, expr(value + 1)))
     end
+  end
+end
+
+defmodule Place do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("places")
+
+    indexes([
+      [name: "place_text", key: [title: "text"]],
+      [name: "place_geo", key: [point: "2dsphere"]]
+    ])
+  end
+
+  attributes do
+    attribute(:id, AshMongoDB.ObjectId,
+      primary_key?: true,
+      public?: true,
+      allow_nil?: false,
+      default: &Mongo.object_id/0
+    )
+
+    attribute(:title, :string, public?: true, allow_nil?: false)
+    attribute(:point, AshMongoDB.Point, public?: true)
+  end
+
+  actions do
+    default_accept([:title, :point])
+    defaults([:read, :create, :update, :destroy])
   end
 end

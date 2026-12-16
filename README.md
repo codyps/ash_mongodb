@@ -331,3 +331,18 @@ See [LICENSE](LICENSE) (SPDX identifier `OSL-3.0`).
 ## Performance
 
 See the [reproducible benchmarks](bench/README.md) for AshPostgres and Ash ETS comparisons.
+
+## Native MongoDB queries and streams
+
+Use `AshMongoDB.ObjectId` with `default: &Mongo.object_id/0` for a BSON primary key. It accepts 24-character hexadecimal IDs and returns BSON structs. Use `AshMongoDB.Point` for GeoJSON points, including coordinate tuples in longitude, latitude order. See [the Place resource](test/resources.exs) for text and 2dsphere indexes.
+
+```elixir
+alias AshMongoDB.Native
+Native.text(Place, "river") |> Ash.read!()
+Native.near(Place, :point, {-73.98, 40.75}, max_distance: 500) |> Ash.read!()
+Native.vector(Item, :embedding, "similar", vector, 10, 100) |> Ash.read!()
+```
+
+Proximity results include `record.calculations.distance_meters`. Indexed vector search requires a compatible server and an existing vector index. It retrieves candidates before outer Ash filters, which can reduce the result count. It excludes temporal and attribute-tenant resources. These initial stages cannot be combined with one another or set operations.
+
+**Trusted backend use only.** `Native.raw_stream!(query, batch_size: 250)` lazily decodes one driver batch at a time and accepts a hint and allow_disk_use. `Native.watch!(Place, resume_after: token)` opens a change stream of `Ash.Notifier.Notification` values with operation, document key and resume token in metadata. Consume the cursor in the opening process. Save tokens after processing. Update lookup can return a later version, deletes have no data and locks can generate events. These are physical changes, including writes outside Ash. Dispatch to your chosen notifier explicitly to avoid double delivery. Both cursor APIs bypass Ash actions, loads and field policies. They reject attribute tenancy and resource base filters. Use context tenant selection for dedicated databases.

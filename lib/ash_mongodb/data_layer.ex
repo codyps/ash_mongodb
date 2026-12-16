@@ -72,6 +72,7 @@ defmodule AshMongoDB.DataLayer do
       resource: r,
       domain: domain,
       lock: nil,
+      search: nil,
       lock_context: nil,
       combinations: [],
       aggregate_branches: nil,
@@ -123,6 +124,7 @@ defmodule AshMongoDB.DataLayer do
          q
          | tenant: Ash.ToTenant.to_tenant(get_in(ctx, [:private, :tenant]), q.resource),
            as_of: get_in(ctx, [:private, :as_of]),
+           search: get_in(ctx, [:data_layer, :mongo_search]),
            lock_context: get_in(ctx, [:data_layer, :mongo_lock]),
            aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),
            timeout: get_in(ctx, [:data_layer, :timeout]) || (ctx[:action] && ctx.action.timeout)
