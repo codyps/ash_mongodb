@@ -1,0 +1,90 @@
+# Deployment and indexes
+
+See the [MongoDB manual on index management](https://www.mongodb.com/docs/manual/core/indexes/).
+
+## Choose a deployment strategy
+
+For a disposable database use `AshMongoDB.Schema.ensure_indexes/3` in setup.
+For a shared environment generate snapshots and review the diff before deploying.
+For data changes use `AshMongoDB.Schema.migrate_resource/4` to record the version
+in the correct database.
+
+In a resource with `:author_id`, `:likes` and a date attribute `:expires_at`,
+the following options declare a compound index and a TTL index. MongoDB
+removes expired documents asynchronously. See [TTL indexes](https://www.mongodb.com/docs/manual/core/index-ttl/).
+
+```elixir
+mongodb do
+  repo MyApp.Mongo
+  collection "posts"
+  indexes [[name: "by_author", key: [author_id: 1, likes: -1]]]
+  ttl expires_at: 0
+  validate_documents? true
+end
+```
+
+## Indexes and data migrations
+
+### Generated index migrations
+
+Set `validate_documents?(true)` in the resource’s `mongodb` section to include MongoDB JSON Schema validation in generated snapshots. `AshMongoDB.Validator.definition(Resource)` shows the rules. Migrations enforce required fields, BSON types for recognized attributes and integer bounds on subsequent writes. Existing rows are not backfilled. Removing a validator requires `--allow-drop`. Applying and rolling back refuse unmanaged validators and restore the previous rules on a failed step. Index provisioning alone does not install validators.
+
+Declare additional indexes inside `mongodb do` using stored field names, for example `indexes([[name: "by_author", key: [author_id: 1, likes: -1]]])`. Identity indexes are included automatically. With `:ash_domains` configured, run
+
+```sh
+mix ash_mongodb.generate_migrations add_author_index --dry-run
+mix ash_mongodb.generate_migrations add_author_index
+mix ash_mongodb.generate_migrations --check
+mix ash_mongodb.status
+mix ash_mongodb.migrate
+mix ash_mongodb.rollback --resource MyApp.Post
+```
+
+Commit the generated Elixir snapshots under `priv/ash_mongodb`. Treat them as trusted application code. The check fails on missing additions and the runner rejects changes to applied snapshots. You can limit discovery with `--resource MyApp.Post` or `--domains MyApp.Domain` and override the directory with `--path`. Ash's `ash.codegen`, `ash.setup` and `ash.migrate` also call the adapter. Run status and migration commands separately with `--tenant alpha` for each context tenant. The CLI treats tenant identifiers as strings.
+
+Additions are automatic. To replace or remove indexes, run `mix ash_mongodb.generate_migrations change_indexes --allow-drop --dry-run`, review the snapshot against its predecessor, then generate without `--dry-run`. Apply with `mix ash_mongodb.migrate --allow-drop`. Only indexes previously created by this resource's migrations can be dropped. The runner verifies their live definitions before dropping them. Rollback recreates the previous definitions. Schedule a maintenance window for replacements, especially unique indexes. If MongoDB rejects a replacement, the runner attempts to restore the old indexes. Concurrent writes can prevent restoration or make a later rollback fail. Document transformations use explicit data migrations.
+
+Rollback reverses the latest applied snapshot for one resource and preserves indexes that predate that migration. Schema runs take a collection lock. Avoid concurrent changes outside this adapter. MongoDB index changes and history writes are separate operations. If interrupted, inspect live indexes before retrying. An index created before a failed history write may be treated as pre-existing on retry. Status compares applied snapshots with live validators and managed index signatures. Missing indexes are reported even when they predate migration history.
+
+### Direct provisioning and data migrations
+
+Run index provisioning explicitly, outside a transaction. The helper creates unique indexes for attribute identities, including nil-distinct keys and simple equality predicates. It accepts additional driver index definitions. It never drops or replaces indexes. More complex partial predicates require custom index provisioning.
+
+```elixir
+:ok = AshMongoDB.Schema.ensure_indexes(MyApp.Author)
+:ok = AshMongoDB.Schema.ensure_indexes(MyApp.Post, [[name: "by_author", key: [author_id: 1]]])
+```
+
+Use a unique positive version per database for each data migration. Run versions in order from one process. The callback receives the named topology and database options. Returning `:ok` commits the writes and version together. Returning `{:error, reason}` rolls both back. Repeating a successful version returns `{:ok, :already_applied}`. The history collection is `__ash_migrations`. Use `AshMongoDB.Schema.migrate_resource(MyApp.Item, version, fun, tenant: "alpha")` to resolve repository aliases and context tenants.
+
+```elixir
+AshMongoDB.Schema.migrate(MyApp.Mongo, 2026121501, fn repo, opts ->
+  with {:ok, _} <- Mongo.update_many(repo, "counters", %{"score" => nil},
+                    %{"$set" => %{"score" => 0}}, opts) do
+    :ok
+  end
+end)
+```
+
+## Query plans and index administration
+
+Set `wildcard_indexes(details_keys: :details)` in the MongoDB section to index keys under a map, or use `:all_fields` for a collection wildcard. Migrate as usual. For covered queries, use `Ash.Query.select/2` and include the stored primary key in the index. The adapter projects selected attributes and primary keys. Scalar equalities on a simple map key also compile to an indexable dotted path.
+
+```elixir
+import AshMongoDB.Indexes
+query = AshMongoDB.Native.read_options(query, comment: "inventory-by-zone")
+assert_uses_index(query, "zones")
+refute_collection_scan(query)
+```
+
+These helpers run execution-statistics explain on the supplied query outside Ash actions. Use trusted queries. Diagnostics include multikey status, covered projections, winning stages and candidate filter fields for investigating scans. Candidates are starting points, not ordered index definitions. `AshMongoDB.Indexes.usage(Resource)` returns per-server counters with start times. `set_hidden(Resource, "zones", true)` changes live planner visibility. Pass false to restore it. Permanent hidden indexes can use `hidden: true` in a custom index specification. Restore experimental changes before checking migration drift.
+
+Set `config :ash_mongodb, slow_query_ms: 100` to receive `[:ash_mongodb, :operation, :slow]` telemetry with native duration, resource and operation. Keep query comments free of personal data.
+
+## Sharding
+
+Declare `shard_key(org: 1, id: :hashed)` in the MongoDB block using ordered Ash attributes. Index generation checks that declared unique indexes begin with those fields. Cluster administration is explicit. Run `AshMongoDB.Sharding.status(Resource)` through mongos to compare the ordered live key. The operation reads config.collections. `apply_key/1` shards an unsharded collection and refuses key drift. Provision required indexes and the database first. Context tenancy takes a `tenant:` option.
+
+`Sharding.assign_zone(Resource, "second", "east")` changes cluster-wide membership. Use `zone_range(Resource, lower, upper, "east")` for a half-open range on an already sharded collection or pass nil to remove it. Supply native key values in declared order, including hashed values for hashed fields. See the [two-shard test](integration/shards.exs).
+
+The pinned MongoDB driver does not support the encrypted BSON subtype used by native client-side field encryption and Queryable Encryption. Those features are unavailable.

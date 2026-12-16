@@ -73,30 +73,55 @@ defmodule AshMongoDB.MigrationTask do
 end
 
 defmodule Mix.Tasks.AshMongodb.GenerateMigrations do
+  @moduledoc """
+  Preview with `--dry-run`, write without it or use `--check` in CI.
+
+      mix ash_mongodb.generate_migrations add_title --resource MyApp.Item --dry-run
+  """
   use Mix.Task
   @shortdoc "Generate versioned MongoDB index snapshots"
   def run(args), do: AshMongoDB.MigrationTask.run(:generate, args)
 end
 
 defmodule Mix.Tasks.AshMongodb.Migrate do
+  @moduledoc """
+  Apply pending snapshots. Review index removals before passing `--allow-drop`.
+
+      mix ash_mongodb.migrate --resource MyApp.Item
+  """
   use Mix.Task
   @shortdoc "Apply pending MongoDB index migrations"
   def run(args), do: AshMongoDB.MigrationTask.run(:up, args)
 end
 
 defmodule Mix.Tasks.AshMongodb.Status do
+  @moduledoc """
+  Check pending versions and drift before deploying.
+
+      mix ash_mongodb.status --resource MyApp.Item
+  """
   use Mix.Task
   @shortdoc "List applied and pending MongoDB index migrations"
   def run(args), do: AshMongoDB.MigrationTask.run(:status, args)
 end
 
 defmodule Mix.Tasks.AshMongodb.Rollback do
+  @moduledoc """
+  Undo the latest applied snapshot for one resource.
+
+      mix ash_mongodb.rollback --resource MyApp.Item
+  """
   use Mix.Task
   @shortdoc "Roll back the latest MongoDB index migration for --resource"
   def run(args), do: AshMongoDB.MigrationTask.run(:down, args)
 end
 
 defmodule Mix.Tasks.AshMongodb.Squash do
+  @moduledoc """
+  Export a fresh baseline for a new database. Keep existing migration history.
+
+      mix ash_mongodb.squash --resource MyApp.Item --output priv/baseline
+  """
   use Mix.Task
   @shortdoc "Export latest snapshots to a fresh baseline under --output"
   def run(args), do: AshMongoDB.MigrationTask.run(:squash, args)

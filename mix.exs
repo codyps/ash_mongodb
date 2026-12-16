@@ -11,8 +11,53 @@ defmodule AshMongoDB.MixProject do
       version: @version,
       source_url: @source_url,
       docs: [
-        main: "AshMongoDB",
-        extras: ["guides/getting-started.md"],
+        main: "getting-started",
+        extras:
+          ~w(guides/getting-started.md guides/queries.md guides/expressions.md
+                   guides/reports.md guides/transactions.md guides/streams.md guides/deployment.md),
+        groups_for_modules: [
+          "Resources and writes": [
+            AshMongoDB,
+            AshMongoDB.DataLayer,
+            AshMongoDB.WriteResult,
+            AshMongoDB.ManualRelationship,
+            AshMongoDB.CustomAggregate
+          ],
+          "Queries and reports": [
+            AshMongoDB.Native,
+            AshMongoDB.Embedded,
+            AshMongoDB.Graph,
+            AshMongoDB.Atlas,
+            AshMongoDB.Analytics,
+            AshMongoDB.TimeSeries
+          ],
+          "Attribute types": [
+            AshMongoDB.ObjectId,
+            AshMongoDB.Point,
+            AshMongoDB.Geometry,
+            AshMongoDB.GridFile
+          ],
+          "Connections and testing": [
+            AshMongoDB.Connection,
+            AshMongoDB.Consistency,
+            AshMongoDB.Sandbox
+          ],
+          "Streams and storage": [
+            AshMongoDB.Feed,
+            AshMongoDB.Consumer,
+            AshMongoDB.Storage,
+            AshMongoDB.ReadModel,
+            AshMongoDB.Versioning
+          ],
+          Deployment: [
+            AshMongoDB.Schema,
+            AshMongoDB.Validator,
+            AshMongoDB.Indexes,
+            AshMongoDB.Migrations,
+            AshMongoDB.SearchIndex,
+            AshMongoDB.Sharding
+          ]
+        ],
         source_ref: "v#{@version}"
       ],
       description: "A MongoDB data layer for Ash Framework",

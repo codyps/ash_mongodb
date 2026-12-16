@@ -2,10 +2,44 @@ defmodule AshMongoDB.Consumer do
   @moduledoc """
   Trusted change-feed consumer. One active handler per named group and collection.
   Acknowledgement is fenced by a server-time lease. Handlers must be idempotent.
+
+  See [change data capture](streams.html) for checkpoint and lease behavior.
+
+  See [MongoDB change streams](https://www.mongodb.com/docs/manual/changeStreams/).
   """
+
   alias AshMongoDB.{Connection, DataLayer, Native}
   @groups "__ash_consumers"
 
+  @typedoc "Consumer lease, retry and change stream settings. The initializer runs before the first checkpoint."
+  @type options :: [
+          tenant: term(),
+          initialize: (-> :ok),
+          operations: [AshMongoDB.Native.operation()],
+          images: :when_available | :required,
+          max_time: pos_integer(),
+          batch_size: pos_integer(),
+          lease_ms: pos_integer(),
+          retries: non_neg_integer(),
+          backoff_ms: non_neg_integer(),
+          limit: :infinity | pos_integer()
+        ]
+
+  @doc """
+  Process changes until `:limit` events or indefinitely by default. Returns `:busy` if another owner holds the lease. Return `:ok` after handling an event or `{:dead_letter, reason}` to record a failure and advance. Other failures raise without acknowledgement.
+
+  Defaults are a 60,000 ms lease, three retries on cursor closure and 100 ms initial backoff. Run outside transactions.
+
+      AshMongoDB.Consumer.run!(Item, "inventory", fn event ->
+        Inventory.apply_change(event)
+      end, limit: 100)
+  """
+  @spec run!(
+          Ash.Resource.t(),
+          String.t(),
+          (Ash.Notifier.Notification.t() -> :ok | {:dead_letter, String.t()}),
+          options()
+        ) :: :ok | :busy
   def run!(r, group, fun, opts \\ []) when is_binary(group) and is_function(fun, 1) do
     opts =
       Keyword.validate!(opts, [
@@ -177,6 +211,15 @@ defmodule AshMongoDB.Consumer do
     end
   end
 
+  @doc """
+  Forward a raw notification to an Ash notifier or Phoenix PubSub. Use only trusted recipients. Returns the dispatcher's result.
+
+      AshMongoDB.Consumer.dispatch(event, {:notifier, MyApp.Notifier})
+  """
+  @spec dispatch(
+          Ash.Notifier.Notification.t(),
+          {:notifier, module()} | {:pubsub, atom(), String.t()}
+        ) :: term()
   def dispatch(notification, {:notifier, module}), do: Ash.Notifier.notify(module, notification)
 
   def dispatch(notification, {:pubsub, server, topic}),

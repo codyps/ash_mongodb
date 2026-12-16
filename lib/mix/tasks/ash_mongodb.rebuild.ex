@@ -1,4 +1,9 @@
 defmodule Mix.Tasks.AshMongodb.Rebuild do
+  @moduledoc """
+  Rebuild read models in dependency order. Pause followers first.
+
+      mix ash_mongodb.rebuild MyApp.AuthorSummary
+  """
   use Mix.Task
   @shortdoc "Rebuild declared MongoDB read models and dependencies"
   def run(args) do

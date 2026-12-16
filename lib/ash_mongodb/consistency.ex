@@ -2,10 +2,34 @@ defmodule AshMongoDB.Consistency do
   @moduledoc """
   Scope driver concerns to one synchronous operation or group of Ash actions.
   Only opt into transaction retries for idempotent callbacks.
+
+  See [transactions and tests](transactions.html) for [write concern](https://www.mongodb.com/docs/manual/reference/write-concern/) and [causal consistency](https://www.mongodb.com/docs/manual/core/causal-consistency-read-write-concerns/) examples.
+
+  See [MongoDB transactions](https://www.mongodb.com/docs/manual/core/transactions/).
   """
+
   alias AshMongoDB.{Connection, DataLayer}
 
-  @doc "Scope a write concern and optional commit timeout to actions on a single topology."
+  @typedoc "Acknowledged write settings. The server timeout is in milliseconds."
+  @type write_concern :: [w: :majority | pos_integer(), j: boolean(), wtimeout: non_neg_integer()]
+  @type snapshot_options :: [
+          tenant: term(),
+          timeout: timeout(),
+          max_commit_time_ms: pos_integer(),
+          retry_seconds: non_neg_integer()
+        ]
+
+  @doc """
+  Scope a write concern and optional commit timeout to actions on a single topology. Call before opening a session. Use `:write_concern` with `:w`, `:j` or `:wtimeout` and `:max_commit_time_ms` for commit time.
+
+      AshMongoDB.Consistency.with_options(Item, [write_concern: [w: :majority]], fn -> Ash.create!(Item, attrs) end)
+  """
+  @spec with_options(
+          Ash.Resource.t(),
+          [write_concern: write_concern(), max_commit_time_ms: pos_integer()],
+          (-> value)
+        ) :: value
+        when value: var
   def with_options(r, opts, fun) when is_function(fun, 0) do
     opts = Keyword.validate!(opts, [:write_concern, :max_commit_time_ms])
     if Mongo.get_session([]), do: raise(ArgumentError, "set options before opening a session")
@@ -18,7 +42,12 @@ defmodule AshMongoDB.Consistency do
     scope([repo: Connection.repo(r)] ++ opts, fun)
   end
 
-  @doc "Use a causal driver session with majority reads and writes. Returns the callback result."
+  @doc """
+  Use a causal driver session with majority reads and writes. Returns the callback result. Start outside any session.
+
+      AshMongoDB.Consistency.causal(Item, fn -> Ash.get!(Item, id) end)
+  """
+  @spec causal(Ash.Resource.t(), (-> value)) :: value | {:error, term()} when value: var
   def causal(r, fun) do
     if Mongo.get_session([]), do: raise(ArgumentError, "already in a session")
     repo = Connection.repo(r)
@@ -33,7 +62,12 @@ defmodule AshMongoDB.Consistency do
     )
   end
 
-  @doc "Run one awaited task in the current causal session. Concurrent use is unsupported."
+  @doc """
+  Run one awaited task in the current causal session. Concurrent use is unsupported. Use inside `causal/2` and outside a transaction. Default timeout is 5,000 ms.
+
+      AshMongoDB.Consistency.causal(Item, fn -> AshMongoDB.Consistency.await(fn -> Ash.read!(Item) end) end)
+  """
+  @spec await((-> value), timeout()) :: value when value: var
   def await(fun, timeout \\ 5000) do
     opts = Process.get(__MODULE__, [])
     session = Mongo.get_session([])
@@ -53,7 +87,14 @@ defmodule AshMongoDB.Consistency do
     |> Task.await(timeout)
   end
 
-  @doc "Start a snapshot transaction. Return {:ok, result}, :ok or {:error, reason}."
+  @doc """
+  Start a snapshot transaction. Return {:ok, result}, :ok or {:error, reason}. Pass `:tenant` for context tenancy. The `:timeout` is in milliseconds. The retry budget `:retry_seconds` defaults to zero.
+
+      AshMongoDB.Consistency.snapshot(Item, fn -> {:ok, Ash.count!(Item)} end, timeout: 2_000)
+  """
+  @spec snapshot(Ash.Resource.t(), (-> :ok | AshMongoDB.result(value)), snapshot_options()) ::
+          :ok | AshMongoDB.result(value)
+        when value: var
   def snapshot(r, fun, opts \\ []) do
     opts =
       Keyword.validate!(opts, [:tenant, :max_commit_time_ms, timeout: :infinity, retry_seconds: 0])

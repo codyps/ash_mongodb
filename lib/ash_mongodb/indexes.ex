@@ -2,9 +2,29 @@ defmodule AshMongoDB.Indexes do
   @moduledoc """
   Index administration for trusted backend and test code. Assertions execute the
   query via explain without running Ash actions. Usage counters are per server.
+
+  See [deployment](deployment.html) for index definitions and plan checks.
+
+  See [MongoDB hidden indexes](https://www.mongodb.com/docs/manual/core/index-hidden/).
   """
+
   alias AshMongoDB.{Connection, DataLayer, Migrations}
 
+  @doc """
+  Read per-host index access counters and their start times. Compare over a representative workload before removing an index.
+
+      AshMongoDB.Indexes.usage(Item)
+  """
+  @spec usage(Ash.Resource.t(), keyword()) ::
+          AshMongoDB.result([
+            %{
+              name: String.t(),
+              host: String.t(),
+              operations: non_neg_integer(),
+              since: DateTime.t(),
+              hidden?: boolean()
+            }
+          ])
   def usage(resource, opts \\ []) do
     case DataLayer.fetch(resource, [%{"$indexStats" => %{}}], Map.new(opts)) do
       {:ok, rows} ->
@@ -24,7 +44,12 @@ defmodule AshMongoDB.Indexes do
     end
   end
 
-  @doc "Hide or unhide an index for planner experiments. This changes live collection metadata."
+  @doc """
+  Hide or unhide an index for planner experiments. This changes live collection metadata. Pass false to restore visibility. The primary index cannot be hidden.
+
+      AshMongoDB.Indexes.set_hidden(Item, "by_title", false)
+  """
+  @spec set_hidden(Ash.Resource.t(), String.t(), boolean(), keyword()) :: AshMongoDB.result(map())
   def set_hidden(resource, name, hidden?, opts \\ [])
       when is_binary(name) and name != "_id_" and is_boolean(hidden?) do
     Migrations.with_lock(resource, opts, fn ->
@@ -36,6 +61,12 @@ defmodule AshMongoDB.Indexes do
     end)
   end
 
+  @doc """
+  Return the plan or raise if the winning plan did not use this index.
+
+      AshMongoDB.Indexes.assert_uses_index(query, "by_title")
+  """
+  @spec assert_uses_index(Ash.Query.t(), String.t() | atom()) :: AshMongoDB.plan()
   def assert_uses_index(query, name) do
     plan = plan!(query)
 
@@ -45,6 +76,12 @@ defmodule AshMongoDB.Indexes do
     plan
   end
 
+  @doc """
+  Return the plan or raise if a scan occurs or no plan stages are available.
+
+      AshMongoDB.Indexes.refute_collection_scan(query)
+  """
+  @spec refute_collection_scan(Ash.Query.t()) :: AshMongoDB.plan()
   def refute_collection_scan(query) do
     plan = plan!(query)
 

@@ -1,17 +1,74 @@
 defmodule AshMongoDB do
-  @moduledoc "Combined aggregates and inspection helpers for MongoDB queries."
+  @moduledoc """
+  Combined aggregates and inspection helpers for MongoDB queries.
+
+  Start with [Getting started](getting-started.html) to define a resource, write a document
+  and read it back. Most operations go through Ash. Use this module to inspect writes,
+  preserve combined queries in aggregates and inspect query plans.
+
+  * [Queries and writes](queries.html) covers filters, relationships, upserts and history.
+  * [Expressions](expressions.html) lists the functions available in filters and atomic changes.
+  * [Search and reports](reports.html) covers proximity, vectors, windows and grouped results.
+  * [Deployment](deployment.html) covers indexes, validators, migrations and sharding.
+  * [Streams and storage](streams.html) covers change feeds, read models and GridFS.
+  * [Transactions and tests](transactions.html) covers consistency, tenancy and the sandbox.
+
+  Examples use resource modules such as `Item` and `Order` from your application.
+  Pass an actor to Ash for policy checks. Plan inspection and driver operations are for trusted code.
+
+  See [MongoDB aggregation pipelines](https://www.mongodb.com/docs/manual/core/aggregation-pipeline/).
+  """
+
+  @typedoc "An Ash resource module or an existing query."
+  @type queryable :: Ash.Resource.t() | Ash.Query.t()
+  @typedoc "A successful value or an Ash or driver error."
+  @type result(value) :: {:ok, value} | {:error, term()}
+  @typedoc "Winning plan and cursor statistics. MongoDB may omit counters."
+  @type plan :: %{
+          indexes: [String.t()],
+          collection_scan?: boolean(),
+          stages: [String.t()],
+          multikey?: boolean(),
+          covered?: boolean(),
+          index_candidates: [atom()],
+          returned: non_neg_integer() | nil,
+          examined: non_neg_integer() | nil,
+          keys_examined: non_neg_integer() | nil,
+          milliseconds: non_neg_integer() | nil
+        }
+
   alias AshMongoDB.{Connection, DataLayer, Pipeline}
 
-  @doc "Return per-document write metadata, or nil for an ordinary read."
+  @doc """
+  Return per-document write metadata, or nil for an ordinary read. Use the record returned by the action before reloading.
+
+      AshMongoDB.write_result(item)
+  """
+  @spec write_result(Ash.Resource.Record.t()) :: AshMongoDB.WriteResult.t() | nil
   defdelegate write_result(record), to: AshMongoDB.WriteResult, as: :get
 
-  @doc "The document outcome, or nil when unavailable."
+  @doc """
+  The document outcome, or nil when unavailable. Use this to distinguish an insert from a changed match.
+
+      AshMongoDB.outcome(item)
+  """
+  @spec outcome(Ash.Resource.Record.t()) :: AshMongoDB.WriteResult.outcome() | nil
   def outcome(record), do: with(%{} = result <- write_result(record), do: result.outcome)
 
-  @doc "Whether the write changed the stored document."
+  @doc """
+  Whether the write changed the stored document. Returns nil when the record carries no result.
+
+      AshMongoDB.changed?(item)
+  """
+  @spec changed?(Ash.Resource.Record.t()) :: boolean() | nil
   def changed?(record), do: with(%{} = result <- write_result(record), do: result.changed?)
 
-  @doc "Whether a visible attribute changed. Returns nil when unknown or hidden."
+  @doc """
+  Whether a visible attribute changed. Pass its Ash name. Returns nil for unknown or hidden fields.
+
+      AshMongoDB.changed?(item, :sku)
+  """
+  @spec changed?(Ash.Resource.Record.t(), atom()) :: boolean() | nil
   def changed?(record, field) do
     with %{changed_fields: fields} when is_list(fields) <- write_result(record),
          %{public?: true, sensitive?: false} <-
@@ -24,7 +81,13 @@ defmodule AshMongoDB do
     end
   end
 
-  @doc "Count returned document outcomes and report the Ash bulk error count."
+  @doc """
+  Count returned document outcomes and report the Ash bulk error count. Request records with tracked results or outcome counts will be nil.
+
+      result = Ash.bulk_create!([%{sku: "book"}], Item, :create, return_records?: true)
+      AshMongoDB.bulk_summary(result)
+  """
+  @spec bulk_summary(Ash.BulkResult.t()) :: AshMongoDB.WriteResult.summary()
   defdelegate bulk_summary(result), to: AshMongoDB.WriteResult, as: :summary
 
   @doc """
@@ -33,6 +96,9 @@ defmodule AshMongoDB do
   Returns false for an unchanged match or a returned skipped upsert, and nil
   for records without an upsert outcome. Check the returned record before
   reloading it. Bulk upserts need `return_records?: true`.
+
+      row = Ash.create!(Item, %{sku: "book", tags: []}, upsert?: true, upsert_identity: :sku_key, upsert_fields: [:tags])
+      AshMongoDB.upsert_changed?(row)
   """
   @spec upsert_changed?(Ash.Resource.Record.t()) :: boolean() | nil
   def upsert_changed?(record) do
@@ -46,7 +112,10 @@ defmodule AshMongoDB do
   Preserve combined branches through Ash's standalone aggregate dispatch.
   Call after building the combination and before Ash.count/2, Ash.sum/3 or
   Ash.aggregate/3. The outer query still runs through Ash aggregate actions.
+
+      combined |> AshMongoDB.for_aggregate() |> Ash.sum!(:score)
   """
+  @spec for_aggregate(Ash.Query.t()) :: Ash.Query.t()
   def for_aggregate(%Ash.Query{combination_of: []} = query) do
     if get_in(query.context, [:data_layer, :mongo_aggregate_branches]) do
       Ash.Query.set_context(query, %{data_layer: %{mongo_aggregate_branches: nil}})
@@ -59,18 +128,48 @@ defmodule AshMongoDB do
     Ash.Query.set_context(query, %{data_layer: %{mongo_aggregate_branches: query.combination_of}})
   end
 
-  @doc "Count results, retaining duplicate rows in union_all branches."
+  @doc """
+  Count results, retaining duplicate rows in union_all branches. Options pass through to Ash.
+
+      AshMongoDB.count(combined, actor: actor)
+  """
+  @spec count(AshMongoDB.queryable(), keyword()) :: result(non_neg_integer())
   def count(query, opts \\ []), do: Ash.count(for_aggregate(Ash.Query.new(query)), opts)
+
+  @doc """
+  Like `count/2`, raising on failure.
+
+      AshMongoDB.count!(Item)
+  """
+  @spec count!(AshMongoDB.queryable(), keyword()) :: non_neg_integer()
   def count!(query, opts \\ []), do: Ash.count!(for_aggregate(Ash.Query.new(query)), opts)
 
-  @doc "Run standalone aggregates on a MongoDB query, including combined reads."
+  @doc """
+  Run standalone aggregates on a MongoDB query, including combined reads. Pass one Ash aggregate definition or a list.
+
+      AshMongoDB.aggregate(Order, [{:total, :sum, [field: :amount]}])
+  """
+  @spec aggregate(AshMongoDB.queryable(), Ash.aggregate() | [Ash.aggregate()], keyword()) ::
+          result(map())
   def aggregate(query, aggregates, opts \\ []),
     do: Ash.aggregate(for_aggregate(Ash.Query.new(query)), aggregates, opts)
 
+  @doc """
+  Like `aggregate/3`, raising on failure.
+
+      AshMongoDB.aggregate!(Order, [{:orders, :count}])
+  """
+  @spec aggregate!(AshMongoDB.queryable(), Ash.aggregate() | [Ash.aggregate()], keyword()) ::
+          map()
   def aggregate!(query, aggregates, opts \\ []),
     do: Ash.aggregate!(for_aggregate(Ash.Query.new(query)), aggregates, opts)
 
-  @doc "Compile a query without executing it. This does not run Ash action authorization."
+  @doc """
+  Compile a query without executing it. This does not run Ash action authorization. Treat literal filter values in the output as private.
+
+      Item |> Ash.Query.limit(5) |> AshMongoDB.pipeline()
+  """
+  @spec pipeline(Ash.Query.t()) :: result([map()])
   def pipeline(%Ash.Query{} = query) do
     with {:ok, q} <- Ash.Query.data_layer_query(query) do
       {stages, _} = Pipeline.read(q)
@@ -78,7 +177,13 @@ defmodule AshMongoDB do
     end
   end
 
-  @doc "Ask MongoDB to explain a compiled query. Execution statistics run the read on the server."
+  @doc """
+  Ask MongoDB to explain a compiled query. Execution statistics run the read on the server. The default requests the planner only. See [explain results](https://www.mongodb.com/docs/manual/reference/explain-results/).
+
+      AshMongoDB.explain(Ash.Query.new(Item), :execution_stats)
+  """
+  @spec explain(Ash.Query.t(), :query_planner | :execution_stats | :all_plans_execution) ::
+          result(map())
   def explain(%Ash.Query{resource: r} = query, verbosity \\ :query_planner) do
     mode =
       Map.fetch!(
@@ -105,7 +210,13 @@ defmodule AshMongoDB do
     end
   end
 
-  @doc "Summarize winning plans and execution totals for a trusted query."
+  @doc """
+  Summarize winning plans and execution totals for a trusted query. This executes the read. The cursor count can differ from the final number of rows after grouping.
+
+      {:ok, plan} = AshMongoDB.diagnostics(Ash.Query.new(Item))
+      plan.indexes
+  """
+  @spec diagnostics(Ash.Query.t()) :: result(plan())
   def diagnostics(q) do
     with {:ok, doc} <- explain(q, :execution_stats) do
       cursor = Enum.find_value(doc["stages"] || [], doc, & &1["$cursor"])

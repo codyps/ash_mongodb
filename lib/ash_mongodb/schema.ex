@@ -2,12 +2,24 @@ defmodule AshMongoDB.Schema do
   @moduledoc """
   Explicit index provisioning and versioned data migrations. Run index
   creation outside transactions. No schema operations run at application boot.
+
+  See [deployment](deployment.html) for [TTL indexes](https://www.mongodb.com/docs/manual/core/index-ttl/) and example migrations.
+
+  See [MongoDB unique indexes](https://www.mongodb.com/docs/manual/core/index-unique/).
   """
+  @type migration :: (GenServer.server(), keyword() -> :ok | {:error, term()})
+  @type migration_result :: AshMongoDB.result(:applied | :already_applied)
+
   alias AshMongoDB.{DataLayer, Document, Pipeline, Sandbox}
   alias Ash.Resource.Info
   @history "__ash_migrations"
 
-  @doc "Return the ordered definitions used for provisioning and code generation."
+  @doc """
+  Return the ordered definitions used for provisioning and code generation. Inspect this list before applying index changes.
+
+      AshMongoDB.Schema.indexes(Item)
+  """
+  @spec indexes(Ash.Resource.t()) :: [keyword()]
   def indexes(resource) do
     for {name, _} <- Spark.Dsl.Extension.get_opt(resource, [:mongodb], :identity_collations, []) do
       unless Info.identity(resource, name), do: raise(ArgumentError, "unknown identity #{name}")
@@ -67,7 +79,12 @@ defmodule AshMongoDB.Schema do
     Enum.sort_by(indexes, & &1[:name])
   end
 
-  @doc "Create unique indexes for attribute identities, plus optional driver index definitions."
+  @doc """
+  Create unique indexes for attribute identities, plus optional driver index definitions. Useful in test setup. This does not remove obsolete indexes or install validators.
+
+      :ok = AshMongoDB.Schema.ensure_indexes(Item)
+  """
+  @spec ensure_indexes(Ash.Resource.t(), [keyword()], keyword()) :: :ok | {:error, term()}
   def ensure_indexes(resource, extra \\ [], options \\ []) do
     repo = DataLayer.repo(resource)
     indexes = indexes(resource) ++ extra
@@ -191,13 +208,22 @@ defmodule AshMongoDB.Schema do
   Apply a database-wide version once. The callback receives the repo and
   sandbox-aware driver options. Return :ok or {:error, reason}. The version
   and writes commit together. Use a distinct version for each migration.
+
+      AshMongoDB.Schema.migrate(MyApp.Mongo, 1, &MyApp.Backfill.run/2)
   """
+  @spec migrate(GenServer.server(), pos_integer(), migration()) :: migration_result()
   def migrate(repo, version, fun)
       when is_integer(version) and version > 0 and is_function(fun, 2) do
     apply_version(repo, version, fun, Sandbox.options(repo))
   end
 
-  @doc "Apply a version to the resolved resource database, including a context tenant."
+  @doc """
+  Apply a version to the resolved resource database, including a context tenant. The callback follows `migrate/3`. Forward its driver options to every operation.
+
+      AshMongoDB.Schema.migrate_resource(Item, 2, &MyApp.Backfill.run/2, tenant: "acme")
+  """
+  @spec migrate_resource(Ash.Resource.t(), pos_integer(), migration(), keyword()) ::
+          migration_result()
   def migrate_resource(resource, version, fun, options \\ [])
       when is_integer(version) and version > 0 and is_function(fun, 2) do
     apply_version(

@@ -1,5 +1,14 @@
 defmodule AshMongoDB.Sharding do
-  @moduledoc "Explicit mongos deployment helpers. Index migrations never shard or reshard collections."
+  @moduledoc """
+  Explicit mongos deployment helpers. Index migrations never shard or reshard collections.
+
+  Use an administrative connection through mongos. See [deployment](deployment.html).
+
+  See [MongoDB shard keys](https://www.mongodb.com/docs/manual/core/sharding-shard-key/).
+  """
+  @type key :: [{String.t(), 1 | String.t()}]
+  @type status :: :unsharded | :current | {:drift, key()} | {:error, term()}
+
   alias AshMongoDB.{DataLayer, Connection, Document, Schema, Migrations}
   alias Ash.Resource.Info
 
@@ -14,6 +23,12 @@ defmodule AshMongoDB.Sharding do
     def encode(_), do: nil
   end
 
+  @doc """
+  Translate `shard_key` to ordered storage fields. Returns an empty list when undeclared.
+
+      AshMongoDB.Sharding.key(Order)
+  """
+  @spec key(Ash.Resource.t()) :: key()
   def key(r) do
     spec = Spark.Dsl.Extension.get_opt(r, [:mongodb], :shard_key, [])
 
@@ -31,6 +46,12 @@ defmodule AshMongoDB.Sharding do
     end
   end
 
+  @doc """
+  Raise if a unique index lacks the declared shard-key prefix. Called by `AshMongoDB.Schema.indexes/1`.
+
+      AshMongoDB.Sharding.validate!(Order, indexes)
+  """
+  @spec validate!(Ash.Resource.t(), [keyword()]) :: :ok
   def validate!(r, indexes) do
     fields = Enum.map(key(r), &elem(&1, 0))
 
@@ -61,7 +82,12 @@ defmodule AshMongoDB.Sharding do
     name <> "." <> DataLayer.source(r)
   end
 
-  @doc "Compare declared ordered fields with cluster metadata. Requires config.collections read access."
+  @doc """
+  Compare declared ordered fields with cluster metadata. Requires config.collections read access. A different live key returns `{:drift, fields}`.
+
+      AshMongoDB.Sharding.status(Order)
+  """
+  @spec status(Ash.Resource.t(), keyword()) :: status()
   def status(r, opts \\ []) do
     ns = namespace(r, opts)
     repo = Connection.repo(r)
@@ -95,7 +121,12 @@ defmodule AshMongoDB.Sharding do
     end
   end
 
-  @doc "Shard an unsharded collection. Refuses to reshard."
+  @doc """
+  Shard an unsharded collection. Refuses to reshard. Verify supporting indexes and `status/2` first.
+
+      AshMongoDB.Sharding.apply_key(Order)
+  """
+  @spec apply_key(Ash.Resource.t(), keyword()) :: AshMongoDB.result(map() | :unchanged)
   def apply_key(r, opts \\ []) do
     Schema.indexes(r)
 
@@ -118,13 +149,24 @@ defmodule AshMongoDB.Sharding do
     end)
   end
 
-  @doc "Assign a named shard to a zone. This is cluster-wide."
+  @doc """
+  Assign a named shard to a zone. This is cluster-wide. Pass a shard name and then a zone name.
+
+      AshMongoDB.Sharding.assign_zone(Order, "second", "east")
+  """
+  @spec assign_zone(Ash.Resource.t(), String.t(), String.t()) :: AshMongoDB.result(map())
   def assign_zone(r, shard, zone) when is_binary(shard) and is_binary(zone) do
     if Mongo.get_session([]), do: raise(ArgumentError, "zone changes require a separate session")
     Mongo.command(Connection.repo(r), [addShardToZone: shard, zone: zone], database: "admin")
   end
 
-  @doc "Set a zone for [min, max), using values in declared shard-key order. Pass nil to remove."
+  @doc """
+  Set a zone for [min, max), using values in declared shard-key order. Pass nil to remove. For a single numeric key the bounds each contain one value.
+
+      AshMongoDB.Sharding.zone_range(Order, [0], [100], "east")
+  """
+  @spec zone_range(Ash.Resource.t(), list(), list(), String.t() | nil, keyword()) ::
+          AshMongoDB.result(map()) | :unsharded | {:drift, key()}
   def zone_range(r, min, max, zone, opts \\ [])
       when is_list(min) and is_list(max) and (is_nil(zone) or is_binary(zone)) do
     fields = Enum.map(key(r), &elem(&1, 0))

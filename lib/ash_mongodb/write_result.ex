@@ -3,7 +3,12 @@ defmodule AshMongoDB.WriteResult do
   The outcome of a single document write. Counts are per document. An insert
   has no matched or modified rows. A skipped upsert matched a document but
   did not modify it. Nil denotes information the adapter could not observe.
+
+  Use `AshMongoDB.write_result/1` on a returned record. Only selected public, non-sensitive and unprotected attributes can appear in the field list. Configure `previous_values` on the resource to opt into previous values.
+
+  See [MongoDB update results](https://www.mongodb.com/docs/manual/reference/method/db.collection.updateOne/).
   """
+
   alias Ash.Resource.Info
   alias AshMongoDB.Document
 
@@ -23,12 +28,34 @@ defmodule AshMongoDB.WriteResult do
     :input_index
   ]
 
-  @type t :: %__MODULE__{}
+  @typedoc "The observed effect of the operation."
+  @type outcome :: :inserted | :updated | :unchanged | :skipped | :deleted
+  @typedoc "Counts of returned outcomes. Missing records or metadata make outcome counts unknown."
+  @type summary :: %{
+          required(outcome()) => non_neg_integer() | nil,
+          failed: non_neg_integer() | nil
+        }
+  @typedoc "Per-document metadata. The input index is available for indexed bulk operations."
+  @type t :: %__MODULE__{
+          operation: :create | :upsert | :update | :destroy,
+          outcome: outcome(),
+          changed?: boolean(),
+          changed_fields: [atom()],
+          previous_values: map() | nil,
+          matched_count: 0 | 1,
+          modified_count: 0 | 1,
+          deleted_count: 0 | 1,
+          inserted_id: term(),
+          acknowledged?: boolean(),
+          skip_reason: :condition_not_met | nil,
+          input_index: non_neg_integer() | nil
+        }
   @outcomes [:inserted, :updated, :unchanged, :skipped, :deleted]
 
   @doc false
   def track_updates?(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :track_updates?, true)
 
+  @doc false
   def load(r, operation, before, current, c, extras \\ []) do
     record = Document.load(r, current || before, extras)
 

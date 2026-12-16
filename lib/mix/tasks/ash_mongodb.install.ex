@@ -1,5 +1,10 @@
 if Code.ensure_loaded?(Igniter) do
   defmodule Mix.Tasks.AshMongodb.Install do
+    @moduledoc """
+    Requires Igniter. Review the supervisor changes and set `MONGODB_URL` at runtime.
+
+        mix ash_mongodb.install --repo MyApp.Mongo
+    """
     use Igniter.Mix.Task
     @shortdoc "Add a supervised MongoDB connection to an Elixir project"
     @impl true

@@ -1,30 +1,35 @@
 defmodule AshMongoDB.Search do
   @moduledoc false
   defmodule Like do
+    @moduledoc false
     use Ash.Query.Function, name: :like, predicate?: true
     def args, do: Ash.Query.Function.Contains.args()
     def returns, do: List.duplicate(:boolean, 4)
   end
 
   defmodule ILike do
+    @moduledoc false
     use Ash.Query.Function, name: :ilike, predicate?: true
     def args, do: Ash.Query.Function.Contains.args()
     def returns, do: List.duplicate(:boolean, 4)
   end
 
   defmodule TrigramSimilarity do
+    @moduledoc false
     use Ash.Query.Function, name: :trigram_similarity
     def args, do: Ash.Query.Function.Contains.args()
     def returns, do: List.duplicate(:float, 4)
   end
 
   defmodule L2Distance do
+    @moduledoc false
     use Ash.Query.Function, name: :vector_l2_distance
     def args, do: [[:vector, :vector]]
     def returns, do: [:float]
   end
 
   defmodule CosineDistance do
+    @moduledoc false
     use Ash.Query.Function, name: :vector_cosine_distance
     def args, do: [[:vector, :vector]]
     def returns, do: [:float]

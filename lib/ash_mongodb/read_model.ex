@@ -1,5 +1,12 @@
 defmodule AshMongoDB.ReadModel do
-  @moduledoc "Explicit read-only views and materialized projections. Only for trusted deployment code."
+  @moduledoc """
+  Explicit read-only views and materialized projections. Only for trusted deployment code.
+
+  Declare the source and pipeline in the target resource. See [read models](streams.html).
+
+  See [MongoDB materialized views](https://www.mongodb.com/docs/manual/core/materialized-views/).
+  """
+
   alias AshMongoDB.{Connection, DataLayer, Migrations, Consumer}
   alias Ash.Resource.Info
 
@@ -40,7 +47,12 @@ defmodule AshMongoDB.ReadModel do
     Connection.options(r, Map.new(opts))
   end
 
-  @doc "Create a read-only view, or update it if the supplied previous definition matches."
+  @doc """
+  Create a read-only view, or update it if the supplied previous definition matches. Pass the previous pipeline in `:previous` to update an existing view. Drift returns `{:error, :view_drift}`.
+
+      AshMongoDB.ReadModel.migrate(AuthorView, previous: old_pipeline)
+  """
+  @spec migrate(Ash.Resource.t(), keyword()) :: AshMongoDB.result(map() | :unchanged)
   def migrate(r, opts \\ []) do
     {:view, source, pipeline} = definition!(r)
     db = driver(r, opts)
@@ -70,7 +82,12 @@ defmodule AshMongoDB.ReadModel do
     end)
   end
 
-  @doc "Replace the entire declared target via $out. With mode: :merge, retain unrelated target IDs."
+  @doc """
+  Replace the entire declared target via $out. With mode: :merge, retain unrelated target IDs. Use a dedicated target. See [MongoDB $merge](https://www.mongodb.com/docs/manual/reference/operator/aggregation/merge/).
+
+      AshMongoDB.ReadModel.refresh!(AuthorSummary, mode: :merge)
+  """
+  @spec refresh!(Ash.Resource.t(), keyword()) :: :ok
   def refresh!(r, opts \\ []) do
     {:materialized, source, pipeline} = definition!(r)
     db = driver(r, opts)
@@ -107,7 +124,12 @@ defmodule AshMongoDB.ReadModel do
     end)
   end
 
-  @doc "Refresh dependencies before downstream materializations. Reject cycles before writing."
+  @doc """
+  Refresh dependencies before downstream materializations. Reject cycles before writing. Returns resources in execution order. Pause followers before rebuilding.
+
+      AshMongoDB.ReadModel.rebuild!([AuthorSummary])
+  """
+  @spec rebuild!([Ash.Resource.t()], keyword()) :: [Ash.Resource.t()]
   def rebuild!(resources, opts \\ []) do
     order = Enum.reduce(resources, [], &visit(&1, &2, []))
 
@@ -138,7 +160,12 @@ defmodule AshMongoDB.ReadModel do
     end
   end
 
-  @doc "Initialize and follow an ID-preserving, document-local materialization."
+  @doc """
+  Initialize and follow an ID-preserving, document-local materialization. Runs continuously unless bounded by `:limit`. Uses `AshMongoDB.Consumer` for checkpointing.
+
+      AshMongoDB.ReadModel.follow!(AuthorSummary, limit: 50)
+  """
+  @spec follow!(Ash.Resource.t(), keyword()) :: :ok | :busy
   def follow!(r, opts \\ []) do
     {:materialized, source, pipeline} = definition!(r)
     db = driver(r, opts)

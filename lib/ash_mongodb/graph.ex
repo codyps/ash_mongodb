@@ -1,8 +1,24 @@
 defmodule AshMongoDB.Graph do
-  @moduledoc "Recursive self-relationships over dedicated collections."
+  @moduledoc """
+  Recursive self-relationships over dedicated collections.
+
+  Build a query with `AshMongoDB.Native.descendants/3` or `AshMongoDB.Native.ancestors/3`. The relationship must point back to the same resource.
+
+      Category |> AshMongoDB.Native.descendants(:children, from: parent.id) |> Ash.read!()
+
+  See [MongoDB $graphLookup](https://www.mongodb.com/docs/manual/reference/operator/aggregation/graphLookup/).
+  """
+
   alias Ash.Resource.Info
   alias AshMongoDB.{Document, DataLayer}
 
+  @doc """
+  Compile a direct self-relationship into aggregation stages, starting at `:from`. The root is excluded. Use `AshMongoDB.Native.descendants/3` to apply these stages to an Ash query.
+
+      AshMongoDB.Graph.build(Category, :children, :has_many, from: root.id, max_depth: 2)
+  """
+  @spec build(Ash.Resource.t(), atom(), :has_many | :belongs_to, AshMongoDB.Native.traversal()) ::
+          [map()]
   def build(r, relation, kind, opts) do
     opts = Keyword.validate!(opts, [:from, :max_depth, :filter])
     depth = Keyword.get(opts, :max_depth, 10)

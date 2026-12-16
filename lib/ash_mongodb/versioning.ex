@@ -2,7 +2,12 @@ defmodule AshMongoDB.Versioning do
   @moduledoc """
   Append-only document format changes. Runs outside Ash actions in trusted backend code.
   Each stage sequence and its version increment are atomic for one document.
+
+  See [document upgrades](streams.html).
+
+  See [MongoDB schema validation](https://www.mongodb.com/docs/manual/core/schema-validation/).
   """
+
   alias AshMongoDB.{Connection, DataLayer, Document}
   alias Ash.Resource.Info
   @version "__ash_version"
@@ -15,6 +20,12 @@ defmodule AshMongoDB.Versioning do
     end
   end
 
+  @doc """
+  Apply pending `document_upgrades` to a dedicated collection or a single `:id`. Returns a sum of modified counts across steps, so a row can count more than once. Run outside sessions.
+
+      AshMongoDB.Versioning.upgrade(Item, id: id)
+  """
+  @spec upgrade(Ash.Resource.t(), keyword()) :: AshMongoDB.result(non_neg_integer())
   def upgrade(r, opts \\ []) do
     opts = Keyword.validate!(opts, [:tenant, :id])
 
@@ -55,7 +66,12 @@ defmodule AshMongoDB.Versioning do
     end)
   end
 
-  @doc "Upgrade one supplied key before reading through Ash. The upgrade itself is a trusted write."
+  @doc """
+  Upgrade one supplied key before reading through Ash. The upgrade itself is a trusted write. Requires a single primary key. Pass `:tenant` to scope both operations.
+
+      AshMongoDB.Versioning.get!(Item, id)
+  """
+  @spec get!(Ash.Resource.t(), term(), keyword()) :: Ash.Resource.Record.t() | nil
   def get!(r, id, opts \\ []) do
     {:ok, _} = upgrade(r, [id: id] ++ Keyword.take(opts, [:tenant]))
     Ash.get!(r, id, opts)

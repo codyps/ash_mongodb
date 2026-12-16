@@ -1,4 +1,9 @@
 defmodule Mix.Tasks.AshMongodb.Gen.Resource do
+  @moduledoc """
+  Generate a read-only resource from a trusted collection. Review field types and policies before use.
+
+      mix ash_mongodb.gen.resource MyApp.Item --repo MyApp.Mongo --domain MyApp.Shop --collection items --sample 100
+  """
   use Mix.Task
   @shortdoc "Generate a read-only Ash resource from a sample of existing documents"
   @impl true

@@ -1,5 +1,44 @@
 defmodule AshMongoDB.DataLayer do
-  @moduledoc "Ash data layer for resources stored in a MongoDB replica set."
+  @moduledoc """
+  Ash data layer for resources stored in a MongoDB replica set.
+
+  Set `data_layer: AshMongoDB.DataLayer` on the resource. Use Ash actions for reads and writes.
+  The callback implementations follow `Ash.DataLayer`.
+
+      mongodb do
+        repo MyApp.Mongo
+        collection "items"
+        indexes [[name: "by_title", key: [title: 1]]]
+      end
+
+  ## Resource options
+
+  | Option | Value and effect |
+  | --- | --- |
+  | `repo` | Required named Mongo topology, for example `MyApp.Mongo`. |
+  | `collection` | Required collection name as a string. |
+  | `collection_options` | Native creation options passed to `AshMongoDB.Storage.provision/2`. |
+  | `indexes` | List of driver definitions with unique names and ordered keys using stored field names. |
+  | `ttl` | Date attribute and expiry in seconds, for example `[expires_at: 0]`. |
+  | `wildcard_indexes` | Map index names to attributes or `:all_fields`, for example `[metadata_keys: :metadata]`. |
+  | `identity_collations` | Keyword list of identity names and collations. Use strength 1 or 2. |
+  | `validate_documents?` | Include JSON Schema in generated migrations. Defaults to false. |
+  | `track_updates?` | Attach update metadata. Defaults to true. |
+  | `previous_values` | List of visible attributes whose prior values may appear in `AshMongoDB.WriteResult`. Defaults to none. |
+  | `prefer_transaction?` | Prefer Ash transactions for actions. Defaults to true. |
+  | `write_retry_seconds` | Nonnegative retry budget for adapter writes. Defaults to application configuration or zero. |
+  | `references` | List of belongs-to relationships to check during writes. |
+  | `reference_messages` | Keyword list of custom messages keyed by relationship name. |
+  | `on_delete` | Map direct relationships to `:restrict`, `:nilify` or `:cascade`. Cascades bypass child actions. |
+  | `read_model` | Set `:source`, `:mode` and `:pipeline` for `AshMongoDB.ReadModel`. |
+  | `document_upgrades` | Append one list of update stages per format version. See `AshMongoDB.Versioning`. |
+  | `shard_key` | Ordered keyword list of attribute names and `1` or `:hashed`. See `AshMongoDB.Sharding`. |
+
+  See [deployment](deployment.html) before applying changes. Declaring options does not provision the database.
+
+  See [MongoDB indexes](https://www.mongodb.com/docs/manual/core/indexes/).
+  """
+
   @behaviour Ash.DataLayer
   alias AshMongoDB.{Pipeline, Document, Connection, Operation, WriteResult, Temporal, Integrity}
   alias Ash.Resource.Info
@@ -32,15 +71,57 @@ defmodule AshMongoDB.DataLayer do
     sections: [@mongo],
     transformers: [AshMongoDB.InstallAggregatePreparation]
 
+  @impl Ash.DataLayer
   def prefer_transaction?(r),
     do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :prefer_transaction?, true)
 
+  @doc """
+  Run `mix ash_mongodb.generate_migrations` with command-line arguments. See [deployment](deployment.html).
+
+      AshMongoDB.DataLayer.codegen(["--resource", "MyApp.Item"])
+  """
+  @spec codegen([String.t()]) :: [:ok]
   def codegen(args), do: Mix.Tasks.AshMongodb.GenerateMigrations.run(args)
+
+  @doc """
+  Run `mix ash_mongodb.migrate` with command-line arguments. See [deployment](deployment.html).
+
+      AshMongoDB.DataLayer.migrate(["--resource", "MyApp.Item"])
+  """
+  @spec migrate([String.t()]) :: [:ok]
   def migrate(args), do: Mix.Tasks.AshMongodb.Migrate.run(args)
+
+  @doc """
+  Run `mix ash_mongodb.migrate` with command-line arguments. See [deployment](deployment.html).
+
+      AshMongoDB.DataLayer.setup(["--resource", "MyApp.Item"])
+  """
+  @spec setup([String.t()]) :: [:ok]
   def setup(args), do: migrate(args)
+
+  @doc """
+  Run `mix ash_mongodb.rollback` with command-line arguments. See [deployment](deployment.html).
+
+      AshMongoDB.DataLayer.rollback(["--resource", "MyApp.Item"])
+  """
+  @spec rollback([String.t()]) :: [:ok]
   def rollback(args), do: Mix.Tasks.AshMongodb.Rollback.run(args)
 
+  @doc """
+  Return the runtime Mongo topology for a resource.
+
+      AshMongoDB.DataLayer.repo(Item)
+  """
+  @spec repo(Ash.Resource.t()) :: GenServer.server()
   defdelegate repo(r), to: Connection
+
+  @doc """
+  Return the collection name from the resource DSL.
+
+      AshMongoDB.DataLayer.source(Item)
+  """
+  @impl Ash.DataLayer
+  @spec source(Ash.Resource.t()) :: String.t()
   def source(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection)
 
   defp opts(r, %Ash.Changeset{} = c) do
@@ -50,6 +131,7 @@ defmodule AshMongoDB.DataLayer do
 
   defp opts(r, scope), do: Connection.options(r, scope)
 
+  @impl Ash.DataLayer
   def functions(_),
     do: [
       Ash.Query.Function.RequiredError
@@ -57,6 +139,7 @@ defmodule AshMongoDB.DataLayer do
           AshMongoDB.Search.functions() ++ AshMongoDB.Embedded.functions()
     ]
 
+  @impl Ash.DataLayer
   def can?(_, {:lock, :for_update}), do: true
 
   def can?(_, {:lock, mode}) when is_binary(mode),
@@ -94,6 +177,7 @@ defmodule AshMongoDB.DataLayer do
     do:
       feature in ~w(temporal composite_types calculate through_relationship update_many action_select multitenancy select distinct distinct_sort async_engine timeout bulk_upsert_return_skipped composite_primary_key read create update destroy upsert bulk_create update_query destroy_query changeset_filter required_error expr_error transact filter boolean_filter sort limit offset nested_expressions aggregate_filter aggregate_sort expression_calculation expression_calculation_sort)a
 
+  @impl Ash.DataLayer
   def resource_to_query(r, domain),
     do: %{
       resource: r,
@@ -121,6 +205,7 @@ defmodule AshMongoDB.DataLayer do
       aggregates: []
     }
 
+  @impl Ash.DataLayer
   def combination_of([{:base, _} | _] = branches, r, domain) do
     keys = Info.primary_key(r)
 
@@ -136,18 +221,25 @@ defmodule AshMongoDB.DataLayer do
 
   def combination_of(_, _, _), do: {:error, "a base query must come first"}
 
+  @impl Ash.DataLayer
   def lock(q, mode, r) do
     if can?(r, {:lock, mode}),
       do: {:ok, %{q | lock: :for_update}},
       else: {:error, ArgumentError.exception("unsupported MongoDB lock")}
   end
 
+  @impl Ash.DataLayer
   def set_as_of(_, q, at), do: {:ok, %{q | as_of: at}}
+  @impl Ash.DataLayer
   def set_tenant(_, q, tenant), do: {:ok, %{q | tenant: tenant}}
+  @impl Ash.DataLayer
   def select(q, s, _), do: {:ok, %{q | select: s}}
+  @impl Ash.DataLayer
   def distinct(q, d, _), do: {:ok, %{q | distinct: d}}
+  @impl Ash.DataLayer
   def distinct_sort(q, s, _), do: {:ok, %{q | distinct_sort: s}}
 
+  @impl Ash.DataLayer
   def set_context(_, q, ctx),
     do:
       {:ok,
@@ -166,14 +258,20 @@ defmodule AshMongoDB.DataLayer do
            timeout: get_in(ctx, [:data_layer, :timeout]) || (ctx[:action] && ctx.action.timeout)
        }}
 
+  @impl Ash.DataLayer
   def filter(q, f, _), do: {:ok, merge_filter(q, f)}
   defp merge_filter(q, nil), do: q
   defp merge_filter(%{filter: nil} = q, f), do: %{q | filter: f}
   defp merge_filter(q, f), do: %{q | filter: Ash.Filter.add_to_filter!(q.filter, f)}
+  @impl Ash.DataLayer
   def limit(q, l, _), do: {:ok, %{q | limit: l}}
+  @impl Ash.DataLayer
   def offset(q, n, _), do: {:ok, %{q | offset: n}}
+  @impl Ash.DataLayer
   def sort(q, s, _), do: {:ok, %{q | sort: s}}
+  @impl Ash.DataLayer
   def add_aggregate(q, a, _), do: {:ok, %{q | aggregates: [a | q.aggregates]}}
+  @impl Ash.DataLayer
   def add_calculations(q, c, _), do: {:ok, %{q | calculations: q.calculations ++ c}}
 
   @doc false
@@ -217,6 +315,7 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
+  @impl Ash.DataLayer
   def calculate(_r, [], _), do: {:ok, []}
 
   def calculate(r, expressions, context) do
@@ -235,6 +334,7 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
+  @impl Ash.DataLayer
   def run_query(q, r) do
     Operation.run(r, :read, fn ->
       {p, extra} = Pipeline.read(q)
@@ -318,6 +418,7 @@ defmodule AshMongoDB.DataLayer do
     end)
   end
 
+  @impl Ash.DataLayer
   def run_aggregate_query(%{lock_context: :requested}, _, _) do
     {:error, ArgumentError.exception("standalone aggregate queries cannot lock documents")}
   end
@@ -348,6 +449,7 @@ defmodule AshMongoDB.DataLayer do
 
   defp aggregate_query(q), do: {:ok, q}
 
+  @impl Ash.DataLayer
   def run_query_with_lateral_join(q, parents, r, path) do
     Operation.run(r, :lateral, fn ->
       {src, p, extra} = Pipeline.lateral(q, parents, path)
@@ -364,6 +466,7 @@ defmodule AshMongoDB.DataLayer do
     end)
   end
 
+  @impl Ash.DataLayer
   def run_aggregate_query_with_lateral_join(q, aggs, parents, _r, path) do
     Operation.run(q.resource, :lateral_aggregate, fn ->
       {src, p, _} = Pipeline.lateral(q, parents, path)
@@ -403,10 +506,14 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
+  @impl Ash.DataLayer
   def prefer_transaction_for_atomic_updates?(_), do: false
+  @impl Ash.DataLayer
   def in_transaction?(r), do: Process.get(__MODULE__) == repo(r)
+  @impl Ash.DataLayer
   def rollback(_, reason), do: throw({__MODULE__, reason})
 
+  @impl Ash.DataLayer
   def transaction(r, fun, timeout, _) do
     atomic(r, fn -> Connection.with_deadline(timeout, fn -> {:ok, fun.()} end) end, 0)
   end
@@ -466,6 +573,7 @@ defmodule AshMongoDB.DataLayer do
     |> AshMongoDB.Versioning.stamp(r)
   end
 
+  @impl Ash.DataLayer
   def create(r, c) do
     Operation.run(r, :create, fn ->
       insert(r, document(r, c), c, :create)
@@ -491,6 +599,7 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
+  @impl Ash.DataLayer
   def upsert(r, c, keys, identity \\ nil) do
     Operation.run(r, :upsert, fn ->
       keys = keys || Info.primary_key(r)
@@ -647,6 +756,7 @@ defmodule AshMongoDB.DataLayer do
     %{"$setOnInsert" => Map.drop(d, Map.keys(set)), "$set" => set}
   end
 
+  @impl Ash.DataLayer
   def bulk_create(r, stream, o) do
     Operation.run(r, :bulk_create, fn ->
       cs = Enum.to_list(stream)
@@ -816,6 +926,7 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
+  @impl Ash.DataLayer
   def update_many(r, stream, o) do
     Operation.run(r, :update_many, fn ->
       cs = Enum.to_list(stream)
@@ -1018,7 +1129,9 @@ defmodule AshMongoDB.DataLayer do
          do: {:ok, List.flatten(groups)}
   end
 
+  @impl Ash.DataLayer
   def update(r, c), do: Operation.run(r, :update, fn -> single(:update, r, c) end)
+  @impl Ash.DataLayer
   def destroy(r, c), do: Operation.run(r, :destroy, fn -> single(:destroy, r, c) end)
 
   defp single(kind, r, c) do
@@ -1053,9 +1166,11 @@ defmodule AshMongoDB.DataLayer do
   defp stale(r, c),
     do: {:error, Ash.Error.Changes.StaleRecord.exception(resource: r, filter: c.filter)}
 
+  @impl Ash.DataLayer
   def update_query(q, c, r, o),
     do: Operation.run(r, :update_query, fn -> write_query(:update, q, c, r, o) end)
 
+  @impl Ash.DataLayer
   def destroy_query(q, c, r, o),
     do: Operation.run(r, :destroy_query, fn -> write_query(:destroy, q, c, r, o) end)
 

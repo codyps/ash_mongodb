@@ -1,8 +1,21 @@
 defmodule AshMongoDB.Validator do
-  @moduledoc "Generates MongoDB collection validators from Ash attributes."
+  @moduledoc """
+  Generates MongoDB collection validators from Ash attributes.
+
+  Enable `validate_documents? true` in the resource and apply a migration.
+
+  See [MongoDB schema validation](https://www.mongodb.com/docs/manual/core/schema-validation/).
+  """
+
   alias Ash.Resource.Info
   alias AshMongoDB.Document
 
+  @doc """
+  Preview the generated `$jsonSchema`. Returns nil when validation is disabled. Ash action validations still run separately.
+
+      AshMongoDB.Validator.definition(Item)
+  """
+  @spec definition(Ash.Resource.t()) :: map() | nil
   def definition(r) do
     if Spark.Dsl.Extension.get_opt(r, [:mongodb], :validate_documents?, false) do
       attrs = Info.attributes(r)
@@ -139,6 +152,7 @@ defmodule AshMongoDB.Validator do
       end)
 
   # Never silently take ownership of a validator managed outside these snapshots.
+  @doc false
   def transition(repo, collection, opts, old, new, fun) do
     if old == new do
       fun.()

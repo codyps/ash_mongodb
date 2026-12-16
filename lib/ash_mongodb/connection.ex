@@ -2,15 +2,32 @@ defmodule AshMongoDB.Connection do
   @moduledoc """
   Resolves a resource's configured topology and driver options. Context
   multitenancy uses one database per normalized tenant on that topology.
+
+  Use `AshMongoDB.Native.read_options/2` for application queries. These helpers are for driver integrations.
+
+  See [MongoDB read concern](https://www.mongodb.com/docs/manual/reference/read-concern/).
   """
+
   alias Ash.Resource.Info
   alias AshMongoDB.Sandbox
 
+  @doc """
+  Resolve the configured topology, including runtime repo overrides.
+
+      AshMongoDB.Connection.repo(Item)
+  """
+  @spec repo(Ash.Resource.t()) :: GenServer.server()
   def repo(r) do
     name = Spark.Dsl.Extension.get_opt(r, [:mongodb], :repo)
     Map.get(Application.get_env(:ash_mongodb, :repos, %{}), name, name)
   end
 
+  @doc """
+  Pass a normalized tenant for context tenancy. Other strategies return nil to use the default database. Use `options/2` to include sandbox routing.
+
+      AshMongoDB.Connection.database(Item, "acme")
+  """
+  @spec database(Ash.Resource.t(), term()) :: String.t() | nil
   def database(r, tenant) do
     if Info.multitenancy_strategy(r) == :context do
       if tenant in [nil, ""], do: raise(ArgumentError, "a MongoDB tenant is required")
@@ -86,6 +103,12 @@ defmodule AshMongoDB.Connection do
     end)
   end
 
+  @doc """
+  Resolve driver options from a query, changeset or map. Includes database routing and any remaining timeout in milliseconds.
+
+      AshMongoDB.Connection.options(Item, %{tenant: "acme", timeout: 500})
+  """
+  @spec options(Ash.Resource.t(), map()) :: keyword()
   def options(r, scope) do
     repo = repo(r)
 
@@ -107,6 +130,12 @@ defmodule AshMongoDB.Connection do
     end
   end
 
+  @doc """
+  Cap a timeout at the active deadline. A non-positive value means it has expired.
+
+      AshMongoDB.Connection.remaining(500)
+  """
+  @spec remaining(timeout()) :: integer() | :infinity
   def remaining(timeout) do
     case Process.get(__MODULE__) do
       nil -> timeout
@@ -114,6 +143,12 @@ defmodule AshMongoDB.Connection do
     end
   end
 
+  @doc """
+  Scope a millisecond deadline to the current process. Restores the previous deadline on exit.
+
+      AshMongoDB.Connection.with_deadline(500, fn -> Ash.read(Item) end)
+  """
+  @spec with_deadline(timeout(), (-> value)) :: value | {:error, term()} when value: var
   def with_deadline(timeout, fun) when is_integer(timeout) do
     old = Process.put(__MODULE__, System.monotonic_time(:millisecond) + remaining(timeout))
 

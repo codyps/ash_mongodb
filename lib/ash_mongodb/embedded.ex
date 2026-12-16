@@ -1,5 +1,14 @@
 defmodule AshMongoDB.Embedded do
-  @moduledoc "MongoDB expression functions for atomic changes to arrays and nested maps."
+  @moduledoc """
+  MongoDB expression functions for atomic changes to arrays and nested maps.
+
+  See the [expression reference](expressions.html) for argument types and examples.
+
+      require Ash.Query
+      Ash.Query.filter(Item, contains_all(tags, ["sale"]))
+
+  See [MongoDB array mapping](https://www.mongodb.com/docs/manual/reference/operator/aggregation/map/).
+  """
 
   @returns [
     missing: :boolean,
@@ -48,16 +57,29 @@ defmodule AshMongoDB.Embedded do
     defmodule Module.concat(__MODULE__, Macro.camelize(to_string(name))) do
       @fn_name name
       @predicate result == :boolean
+      @moduledoc false
       use Ash.Query.Function, name: @fn_name, predicate?: @predicate
       def args, do: [unquote(Macro.escape(args))]
       def returns, do: [unquote(Macro.escape(result))]
     end
   end
 
+  @doc """
+  Return Ash function modules for data layer registration. Use the expression names in application code.
+
+      AshMongoDB.Embedded.functions()
+  """
+  @spec functions() :: [module()]
   def functions,
     do:
       for({name, _} <- @functions, do: Module.concat(__MODULE__, Macro.camelize(to_string(name))))
 
+  @doc """
+  List supported embedded expression names.
+
+      :array_map in AshMongoDB.Embedded.names()
+  """
+  @spec names() :: [atom()]
   def names, do: Keyword.keys(@functions)
   defp array(a), do: %{"$ifNull" => [a, []]}
   defp object(a), do: %{"$ifNull" => [a, %{}]}
@@ -82,6 +104,12 @@ defmodule AshMongoDB.Embedded do
     put(m, [k], put(item, rest, v))
   end
 
+  @doc """
+  Translate an embedded expression to MongoDB syntax. Inputs are already compiled BSON expressions. Use only trusted field references. See [expressions](expressions.html) for the Ash syntax.
+
+      AshMongoDB.Embedded.compile(:atomic_max, ["$score", %{"$literal" => 1}])
+  """
+  @spec compile(atom(), list()) :: map() | String.t()
   def compile(:missing, [x]), do: %{"$eq" => [%{"$type" => x}, "missing"]}
   def compile(:bson_type, [x]), do: %{"$type" => x}
   def compile(:merge_objects, [x, y]), do: %{"$mergeObjects" => [x, y]}

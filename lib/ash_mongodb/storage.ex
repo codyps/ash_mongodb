@@ -1,5 +1,14 @@
 defmodule AshMongoDB.Storage do
-  @moduledoc "Explicit storage provisioning and trusted worker leases for dedicated MongoDB collections."
+  @moduledoc """
+  Explicit storage provisioning and trusted worker leases for dedicated MongoDB collections.
+
+  These operations bypass Ash actions. Run outside sessions. Leases and GridFS require a dedicated non-temporal collection without base filters or attribute tenancy.
+
+  See [MongoDB time series collections](https://www.mongodb.com/docs/manual/core/timeseries-collections/).
+  """
+  @type lease :: %{record: Ash.Resource.Record.t(), token: String.t(), expires_at: DateTime.t()}
+  @type lease_result :: :ok | :lost | {:error, term()}
+
   alias AshMongoDB.{DataLayer, Connection, Document}
   alias Ash.Resource.Info
 
@@ -8,12 +17,22 @@ defmodule AshMongoDB.Storage do
     Connection.options(r, Map.new(opts))
   end
 
-  @doc "Provision the resource's declared collection options."
+  @doc """
+  Provision the resource's declared collection options. Call before the first insert. An existing collection can cause a server error.
+
+      AshMongoDB.Storage.provision(Reading)
+  """
+  @spec provision(Ash.Resource.t(), keyword()) :: AshMongoDB.result(map())
   def provision(r, opts \\ []) do
     create(r, Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection_options, []), opts)
   end
 
-  @doc "Create a collection with native options, including capped or time-series collections."
+  @doc """
+  Create a collection with native options, including capped or time-series collections. Pass native option names and stored field names.
+
+      AshMongoDB.Storage.create(Log, capped: true, size: 1_048_576)
+  """
+  @spec create(Ash.Resource.t(), keyword(), keyword()) :: AshMongoDB.result(map())
   def create(r, options, opts \\ []) do
     options =
       Keyword.validate!(options, [
@@ -32,7 +51,12 @@ defmodule AshMongoDB.Storage do
     Mongo.command(Connection.repo(r), [create: DataLayer.source(r)] ++ options, opts(r, opts))
   end
 
-  @doc "Get a GridFS bucket scoped to the resource database and sandbox."
+  @doc """
+  Get a GridFS bucket scoped to the resource database and sandbox. For file references see `AshMongoDB.GridFile`.
+
+      AshMongoDB.Storage.bucket(Item)
+  """
+  @spec bucket(Ash.Resource.t(), keyword()) :: Mongo.GridFs.Bucket.t()
   def bucket(r, opts \\ []) do
     dedicated!(r)
 
@@ -48,7 +72,13 @@ defmodule AshMongoDB.Storage do
        do: raise(ArgumentError, "requires a dedicated non-temporal collection")
   end
 
-  @doc "Claim one matching record using server time. Use trusted native filters only."
+  @doc """
+  Claim one matching record using server time. Use trusted native filters only. Pass lease duration in milliseconds. Returns `:empty` when no record qualifies. Supply stored field names for `:filter` and `:sort`.
+
+      AshMongoDB.Storage.claim(Job, 30_000, filter: %{"status" => "ready"})
+  """
+  @spec claim(Ash.Resource.t(), pos_integer(), keyword()) ::
+          {:ok, lease()} | :empty | {:error, term()}
   def claim(r, ms, opts \\ []) when is_integer(ms) and ms > 0 do
     dedicated!(r)
     opts = Keyword.validate!(opts, [:tenant, :filter, :sort])
@@ -85,12 +115,22 @@ defmodule AshMongoDB.Storage do
     end
   end
 
-  @doc "Renew a live lease. An expired or replaced token returns :lost."
+  @doc """
+  Renew a live lease. An expired or replaced token returns :lost. Pass the token from `claim/3` and a new duration in milliseconds.
+
+      AshMongoDB.Storage.renew(Job, lease.token, 30_000)
+  """
+  @spec renew(Ash.Resource.t(), String.t(), pos_integer(), keyword()) :: lease_result()
   def renew(r, token, ms, opts \\ []) when is_integer(ms) and ms > 0 do
     lease(r, token, [%{"$set" => %{"__ash_lease.until" => %{"$add" => ["$$NOW", ms]}}}], opts)
   end
 
-  @doc "Make the record available again without deleting it."
+  @doc """
+  Make the record available again without deleting it. Returns `:lost` for expired or replaced tokens.
+
+      AshMongoDB.Storage.release(Job, lease.token)
+  """
+  @spec release(Ash.Resource.t(), String.t(), keyword()) :: lease_result()
   def release(r, token, opts \\ []),
     do: lease(r, token, %{"$unset" => %{"__ash_lease" => 1}}, opts)
 

@@ -2,6 +2,14 @@
 
 An Elixir data layer for Ash 3, backed by `mongodb_driver`. Version 0.2.0 was tested with Elixir 1.18.4, OTP 27, Ash 3.42.1, mongodb_driver 1.6.4 and MongoDB 7.0.14 on a single-node replica set.
 
+## Documentation
+
+Start with the [runnable inventory tutorial](guides/getting-started.md).
+The guides also cover [queries and writes](guides/queries.md),
+[expressions](guides/expressions.md), [search and reports](guides/reports.md),
+[transactions and tests](guides/transactions.md), [streams and storage](guides/streams.md)
+and [deployment](guides/deployment.md).
+
 ## AshPostgres feature comparison
 
 The comparison uses Ash 3.42.1 and AshPostgres 2.16.0 from the benchmark lockfile. These tests exercise the corresponding MongoDB behavior.

@@ -1,8 +1,32 @@
 defmodule AshMongoDB.Atlas do
-  @moduledoc "Atlas search clauses and reciprocal rank fusion over authorized Ash reads."
+  @moduledoc """
+  Atlas search clauses and reciprocal rank fusion over authorized Ash reads.
+
+  Build queries with `AshMongoDB.Native.atlas/5` and `AshMongoDB.Native.vector/7`.
+
+  See [MongoDB Search](https://www.mongodb.com/docs/atlas/atlas-search/).
+  """
+
   alias AshMongoDB.Document
   alias Ash.Resource.Info
 
+  @typedoc "The two positive weights correspond to the queries in argument order."
+  @type fusion_options :: [
+          actor: term(),
+          tenant: term(),
+          domain: module(),
+          limit: pos_integer(),
+          candidates: pos_integer(),
+          weights: [number()]
+        ]
+
+  @doc """
+  Build the body of a `$search` stage using stored field names. To execute through Ash use `AshMongoDB.Native.atlas/5`.
+
+      AshMongoDB.Atlas.text(Item, :title, "titles", "book", fuzzy: 1)
+  """
+  @spec text(Ash.Resource.t(), atom(), String.t(), String.t(), AshMongoDB.Native.search_options()) ::
+          map()
   def text(r, field, index, text, opts) do
     opts =
       Keyword.validate!(opts, [
@@ -76,6 +100,12 @@ defmodule AshMongoDB.Atlas do
     compound(spec, other, scalars(r, opts[:filter] || []))
   end
 
+  @doc """
+  Convert attribute equalities to BSON search filters. Raises for values such as lists, nested maps and nil.
+
+      AshMongoDB.Atlas.scalars(Item, stock: 5)
+  """
+  @spec scalars(Ash.Resource.t(), keyword() | map()) :: map()
   def scalars(r, filters) do
     map = Document.dump(r, filters)
 
@@ -100,6 +130,14 @@ defmodule AshMongoDB.Atlas do
     spec |> Map.delete(op) |> Map.put("compound", Map.merge(base, other))
   end
 
+  @doc """
+  Attach eligible equality filters and any required attribute tenant to a compiled Atlas stage. This does not run Ash authorization.
+
+      query = AshMongoDB.Native.atlas(Item, :title, "titles", "book")
+      {:ok, compiled} = Ash.Query.data_layer_query(query)
+      AshMongoDB.Atlas.prepare(compiled, compiled.search)
+  """
+  @spec prepare(map(), map()) :: map()
   def prepare(q, stage) do
     r = q.resource
     attrs = Keyword.get(q.search_options, :prefilter_fields, [])
@@ -150,6 +188,14 @@ defmodule AshMongoDB.Atlas do
 
   defp equalities(_, _), do: %{}
 
+  @doc """
+  Describe optional search metadata as stored key, calculation name, MongoDB metadata name and Ash type. Use a compiled query.
+
+      query = AshMongoDB.Native.atlas(Item, :title, "titles", "book", token?: true)
+      {:ok, compiled} = Ash.Query.data_layer_query(query)
+      AshMongoDB.Atlas.metadata(compiled)
+  """
+  @spec metadata(map()) :: [{String.t(), atom(), String.t(), term()}]
   def metadata(q) do
     case q.search do
       %{"$search" => spec} ->
@@ -167,7 +213,12 @@ defmodule AshMongoDB.Atlas do
     end
   end
 
-  @doc "Fuse two bounded Ash queries on the same resource and tenant using weighted reciprocal ranks."
+  @doc """
+  Fuse two bounded Ash queries on the same resource and tenant using weighted reciprocal ranks. Scores are stored in `record.calculations.fusion_score`. By default both weights are 1 and the top 10 rows are returned. Both reads require visible primary keys.
+
+      AshMongoDB.Atlas.hybrid!(text_query, vector_query, weights: [2, 1], actor: actor)
+  """
+  @spec hybrid!(Ash.Query.t(), Ash.Query.t(), fusion_options()) :: [Ash.Resource.Record.t()]
   def hybrid!(%Ash.Query{resource: r} = a, %Ash.Query{resource: r} = b, opts \\ []) do
     opts = Keyword.validate!(opts, [:actor, :tenant, :domain, :limit, :candidates, :weights])
     limit = Keyword.get(opts, :limit, 10)

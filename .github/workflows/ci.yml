@@ -7,6 +7,20 @@ on:
 permissions:
   contents: read
 jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18.4"
+      - name: Build HexDocs and check references
+        run: |
+          mix deps.get --check-locked
+          mix docs --warnings-as-errors
+
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -43,6 +57,7 @@ jobs:
           mix compile --warnings-as-errors
           mix test --warnings-as-errors --cover
           mix hex.build
+          MONGODB_URL="mongodb://127.0.0.1:27019/shop?replicaSet=rs0" mix run --no-start .github/scripts/guide.exs
           SAMPLES=3 ROWS=100 WIDTH=8 mix run bench/native.exs
       - name: Verify benchmark results on all adapters
         working-directory: bench

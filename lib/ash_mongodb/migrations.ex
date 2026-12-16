@@ -2,7 +2,17 @@ defmodule AshMongoDB.Migrations do
   @moduledoc """
   Versioned, reversible index migrations. Files are trusted Elixir snapshots.
   Run one migrator per database, outside transactions.
+
+  Review snapshots before applying them. See [deployment](deployment.html) for the corresponding Mix tasks.
+
+  See [MongoDB indexes](https://www.mongodb.com/docs/manual/core/indexes/).
   """
+  @type status :: %{
+          applied: non_neg_integer(),
+          pending: non_neg_integer(),
+          drift: [String.t() | :validator]
+        }
+
   alias AshMongoDB.{Connection, DataLayer, Schema, Validator}
   @history "__ash_index_migrations"
 
@@ -23,6 +33,13 @@ defmodule AshMongoDB.Migrations do
     end)
   end
 
+  @doc """
+  Write a new index and validator snapshot. Use `check: true` for the pending path or `dry_run: true` for the contents. Removals require `allow_drop: true`.
+
+      AshMongoDB.Migrations.generate(Item, name: "by_title", dry_run: true)
+  """
+  @spec generate(Ash.Resource.t(), keyword()) ::
+          :unchanged | {:pending | :created | :preview, String.t()}
   def generate(r, opts \\ []) do
     previous = List.last(snapshots(r, opts)) || %{version: 0, indexes: []}
     indexes = Schema.indexes(r)
@@ -73,6 +90,13 @@ defmodule AshMongoDB.Migrations do
     end
   end
 
+  @doc """
+  Inspect drift, apply pending snapshots or undo the latest version. Pass `:path` for a custom snapshot directory and `:tenant` for context tenancy. Run outside transactions.
+
+      AshMongoDB.Migrations.run(Item, :status)
+  """
+  @spec run(Ash.Resource.t(), :up | :down | :status, keyword()) ::
+          status() | {:applied | :rolled_back, non_neg_integer()} | :unchanged
   def run(r, action, opts \\ []) when action in [:up, :down, :status] do
     if Mongo.get_session([]),
       do: raise(ArgumentError, "index migrations cannot run in transactions")
@@ -85,7 +109,12 @@ defmodule AshMongoDB.Migrations do
       else: with_lock(r, opts, fn -> execute(r, action, opts, repo, driver) end)
   end
 
-  @doc "Serialize collection changes. Optionally release a crashed local owner's lock after a grace period."
+  @doc """
+  Serialize collection changes. Optionally release a crashed local owner's lock after a grace period. A competing deployment raises. Avoid nesting helpers that already take this lock.
+
+      AshMongoDB.Migrations.with_lock(Item, [], fn -> MyApp.Deploy.inspect_collection() end)
+  """
+  @spec with_lock(Ash.Resource.t(), keyword(), (-> value)) :: value when value: var
   def with_lock(r, opts, fun) do
     repo = Connection.repo(r)
     driver = Connection.options(r, Map.new(opts))
@@ -140,7 +169,12 @@ defmodule AshMongoDB.Migrations do
     end
   end
 
-  @doc "Export a standalone baseline for a new database without rewriting applied history."
+  @doc """
+  Export a standalone baseline for a new database without rewriting applied history. Supply a fresh output directory.
+
+      AshMongoDB.Migrations.squash(Item, output: "priv/baseline")
+  """
+  @spec squash(Ash.Resource.t(), keyword()) :: {:created, String.t()}
   def squash(r, opts) do
     file = List.last(snapshots(r, opts)) || raise ArgumentError, "no snapshots to squash"
     out = Path.join([Keyword.fetch!(opts, :output), inspect(r), "000001_baseline.exs"])

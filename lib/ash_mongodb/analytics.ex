@@ -2,26 +2,78 @@ defmodule AshMongoDB.Analytics do
   @moduledoc """
   MongoDB reports over a bounded, authorized Ash projection. `run_trusted!/1`
   aggregates directly on a collection and bypasses action processing.
+
+  See [reports](reports.html) for examples with multiple measures.
+
+  See [MongoDB aggregation](https://www.mongodb.com/docs/manual/aggregation/).
   """
+
+  @typedoc "A composable report. Build it with new/1 or a grouping or measure function."
+  @type t :: %__MODULE__{
+          query: Ash.Query.t(),
+          groups: [atom()],
+          measures: [{atom(), kind(), atom() | nil, keyword()}],
+          time: map() | nil,
+          histogram: {atom(), pos_integer() | [number()]} | nil
+        }
+  @typedoc "A query, a resource module or an existing report."
+  @type source :: AshMongoDB.queryable() | t()
+  @typedoc "Supported measure names. See `measure/5` for arguments."
+  @type kind ::
+          :count | :min | :max | :avg | :sum | :stddev | :top | :bottom | :median | :percentile
+  @typedoc "Read options forwarded to the authorized Ash query."
+  @type options :: [
+          actor: term(),
+          domain: module(),
+          tenant: term(),
+          context: map(),
+          timeout: timeout()
+        ]
+  @typedoc "One map per group with keys for grouping fields, named measures and any bucket."
+  @type row :: %{optional(atom()) => term()}
+
   alias AshMongoDB.{Connection, DataLayer, Document, Pipeline}
   alias Ash.Resource.Info
   defstruct [:query, :time, :histogram, groups: [], measures: []]
 
+  @doc """
+  Wrap a resource or filtered query. Passing a report preserves its settings.
+
+      AshMongoDB.Analytics.new(Order)
+  """
+  @spec new(source()) :: t()
   def new(%__MODULE__{} = report), do: report
   def new(source), do: %__MODULE__{query: Ash.Query.new(source)}
 
+  @doc """
+  Replace grouping fields. Each distinct combination produces one row.
+
+      AshMongoDB.Analytics.group_by(Order, [:region, :product])
+  """
+  @spec group_by(source(), atom() | [atom()]) :: t()
   def group_by(source, fields) do
     report = new(source)
     %{report | groups: Enum.uniq(List.wrap(fields))}
   end
 
+  @doc """
+  Add a named result. Omit the field for `:count`. Supply a positive `:n` for `:top` or `:bottom` and a fraction from 0 to 1 for `:percentile`. Median and percentile are approximate and require MongoDB 7 or later.
+
+      Order |> AshMongoDB.Analytics.measure(:p95, :percentile, :amount, p: 0.95)
+  """
+  @spec measure(source(), atom(), kind(), atom() | nil, n: pos_integer(), p: number()) :: t()
   def measure(source, name, kind, field \\ nil, opts \\ []) when is_atom(name) do
     report = new(source)
     opts = Keyword.validate!(opts, [:n, :p])
     %{report | measures: report.measures ++ [{name, kind, field, opts}]}
   end
 
-  @doc "Group by numeric boundaries or an automatic bucket count."
+  @doc """
+  Group by numeric boundaries or an automatic bucket count. Explicit bins include the lower bound and exclude the upper. Outliers go into the other group.
+
+      AshMongoDB.Analytics.histogram(Order, :amount, [0, 25, 100])
+  """
+  @spec histogram(source(), atom(), pos_integer() | [number()]) :: t()
   def histogram(source, field, bins) do
     report = new(source)
 
@@ -33,7 +85,14 @@ defmodule AshMongoDB.Analytics do
     %{report | histogram: {field, bins}}
   end
 
-  @doc "Pivot one grouped measure into nested maps keyed by row and column values."
+  @doc """
+  Pivot one grouped measure into nested maps keyed by row and column values. Group by exactly two attributes first. Missing combinations have no entry.
+
+      Order |> AshMongoDB.Analytics.group_by([:region, :product])
+      |> AshMongoDB.Analytics.measure(:sales, :sum, :amount)
+      |> AshMongoDB.Analytics.pivot!(:sales, actor: actor)
+  """
+  @spec pivot!(t(), atom(), options()) :: map()
   def pivot!(
         %__MODULE__{groups: [row, column], time: nil, histogram: nil} = report,
         measure,
@@ -47,14 +106,24 @@ defmodule AshMongoDB.Analytics do
     end)
   end
 
-  @doc "Run a bounded report through an authorized Ash read, returning maps."
+  @doc """
+  Run a bounded report through an authorized Ash read, returning maps. Raises above 10,000 authorized rows or a 12 MiB encoded pipeline. Restrict the source query before grouping.
+
+      AshMongoDB.Analytics.run!(report, actor: actor)
+  """
+  @spec run!(source(), options()) :: [row()]
   def run!(source, opts \\ []) do
     report = new(source)
     {stages, fields, decode} = compile(report)
     authorized(report.query, fields, stages, opts) |> Enum.map(decode)
   end
 
-  @doc "Compute independent named reports on the same authorized query in one facet stage."
+  @doc """
+  Compute independent named reports on the same authorized query in one facet stage. Use distinct names. See [MongoDB $facet](https://www.mongodb.com/docs/manual/reference/operator/aggregation/facet/).
+
+      AshMongoDB.Analytics.facets!([regions: by_region, amounts: histogram], actor: actor)
+  """
+  @spec facets!(nonempty_list({atom(), t()}), options()) :: %{atom() => [row()]}
   def facets!(reports, opts \\ []) when is_list(reports) and reports != [] do
     entries =
       Enum.with_index(reports, fn {name, report}, i ->
@@ -74,7 +143,12 @@ defmodule AshMongoDB.Analytics do
     Map.new(entries, fn {name, _, key, _, _, decode} -> {name, Enum.map(result[key], decode)} end)
   end
 
-  @doc "Trusted batch jobs only. Executes on the collection without Ash read actions."
+  @doc """
+  Trusted batch jobs only. Executes on the collection without Ash read actions. Rejects resources with authorizers or attribute tenancy and queries with locks.
+
+      AshMongoDB.Analytics.run_trusted!(report)
+  """
+  @spec run_trusted!(source()) :: [row()]
   def run_trusted!(source) do
     report = new(source)
     q = report.query

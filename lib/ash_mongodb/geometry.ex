@@ -1,8 +1,29 @@
 defmodule AshMongoDB.Geometry do
-  @moduledoc "GeoJSON geometry with longitude/latitude coordinates. MongoDB checks spherical topology."
+  @moduledoc """
+  GeoJSON geometry with longitude/latitude coordinates. MongoDB checks spherical topology.
+
+  Declare `attribute :boundary, AshMongoDB.Geometry`. See [spatial expressions](expressions.html).
+
+  See [MongoDB geospatial queries](https://www.mongodb.com/docs/manual/geospatial-queries/).
+  """
+  @type t :: %{required(String.t()) => String.t() | list()}
+
   use Ash.Type
 
+  @doc """
+  Return the Ash storage type for this attribute.
+
+      AshMongoDB.Geometry.storage_type([])
+  """
+  @spec storage_type(keyword()) :: :map
   def storage_type(_), do: :map
+
+  @doc """
+  Accept a coordinate pair or GeoJSON shape. Invalid values return `:error`.
+
+      AshMongoDB.Geometry.cast_input(%{type: "Point", coordinates: [10, 20]}, [])
+  """
+  @spec cast_input(term(), keyword()) :: {:ok, t() | nil} | :error
   def cast_input(nil, _), do: {:ok, nil}
   def cast_input({_, _} = p, c), do: AshMongoDB.Point.cast_input(p, c)
 
@@ -28,7 +49,22 @@ defmodule AshMongoDB.Geometry do
   end
 
   def cast_input(_, _), do: :error
+
+  @doc """
+  Decode a stored BSON value. Ash calls this when reading the attribute.
+
+      AshMongoDB.Geometry.cast_stored(document["value"], [])
+  """
+  @spec cast_stored(term(), keyword()) :: {:ok, t() | nil} | :error
   def cast_stored(v, c), do: cast_input(v, c)
+
+  @doc """
+  Convert a cast attribute to its MongoDB representation. Nil stays nil.
+
+      {:ok, value} = AshMongoDB.Geometry.cast_input(%{type: "Point", coordinates: [10, 20]}, [])
+      AshMongoDB.Geometry.dump_to_native(value, [])
+  """
+  @spec dump_to_native(t() | nil, keyword()) :: {:ok, t() | nil} | :error
   def dump_to_native(v, c), do: cast_input(v, c)
 
   defp valid?("Point", [x, y]), do: match?({:ok, _}, AshMongoDB.Point.cast_input({x, y}, []))
@@ -45,6 +81,12 @@ defmodule AshMongoDB.Geometry do
 
   defp valid?(_, _), do: false
 
+  @doc """
+  Normalize a shape to string-keyed GeoJSON or raise for invalid input. Close polygon rings by repeating the first position.
+
+      AshMongoDB.Geometry.geometry!(%{type: "LineString", coordinates: [[0, 0], [1, 1]]})
+  """
+  @spec geometry!(map() | AshMongoDB.Native.point()) :: t()
   def geometry!(shape) do
     case cast_input(shape, []) do
       {:ok, %{} = geo} -> geo
@@ -53,23 +95,32 @@ defmodule AshMongoDB.Geometry do
   end
 
   defmodule Within do
+    @moduledoc false
     use Ash.Query.Function, name: :geo_within, predicate?: true
     def args, do: [[:any, :any]]
     def returns, do: [:boolean]
   end
 
   defmodule Intersects do
+    @moduledoc false
     use Ash.Query.Function, name: :geo_intersects, predicate?: true
     def args, do: [[:any, :any]]
     def returns, do: [:boolean]
   end
 
   defmodule Distance do
+    @moduledoc false
     use Ash.Query.Function, name: :geo_distance
     def args, do: [[:any, :any]]
     def returns, do: [:float]
   end
 
+  @doc """
+  Build a MongoDB field predicate. Containment requires a Polygon or MultiPolygon. Use `geo_within` or `geo_intersects` in Ash filters.
+
+      AshMongoDB.Geometry.condition(:geo_intersects, {-73.98, 40.75})
+  """
+  @spec condition(:geo_within | :geo_intersects, map() | AshMongoDB.Native.point()) :: map()
   def condition(op, shape) do
     geo = geometry!(shape)
 
@@ -81,6 +132,12 @@ defmodule AshMongoDB.Geometry do
   end
 
   # Haversine with clamping for floating point rounding at antipodes.
+  @doc """
+  Build a MongoDB expression for spherical distance in metres. Pass two point expressions or field references. Use `geo_distance` in an Ash calculation.
+
+      AshMongoDB.Geometry.distance("$pickup", "$destination")
+  """
+  @spec distance(String.t() | map(), String.t() | map()) :: map()
   def distance(a, b) do
     [lng1, lat1, lng2, lat2] =
       for point <- [a, b], i <- [0, 1] do
