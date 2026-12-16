@@ -86,6 +86,20 @@ See [integration examples](test/parity_test.exs) for the following features.
 * Use `Ash.update_many!([{a, %{score: 7}}, {b.id, %{score: 9}}], Author, :update, strategy: :atomic, return_records?: true)` for different changes per record. The driver sends grouped updates inside a transaction.
 * Transaction conflicts propagate by default. Set `write_retry_seconds` to a positive value to allow driver retries for adapter-owned writes. The adapter disables replay of application transaction callbacks.
 
+### Locking documents for update
+
+```elixir
+require Ash.Query
+Ash.transaction(MyApp.Counter, fn ->
+  counter = MyApp.Counter |> Ash.Query.filter(id == ^id) |> Ash.Query.lock(:for_update) |> Ash.read_one!()
+  Ash.update!(counter, %{}, action: :bump)
+end)
+```
+
+Use `:for_update` on record reads inside a process-local Ash transaction. The adapter requests write access for each selected document by setting and removing a temporary `__ash_lock_` field in the same transaction. This costs two writes per document, can produce change stream events and requires collection validators to allow the field. Competing transactions can fail with a write conflict. Retry the entire transaction only when its side effects are safe to repeat.
+
+Ordinary reads can still see the last committed data. Locks cover returned documents, including limits, and do not prevent new matching inserts. Combined queries, aggregate-only calls, `SKIP LOCKED` and SQL lock strings are unsupported for locking.
+
 ### Combined reads and query plans
 
 Use `Ash.Query.combination_of/2` with a base and `union`, `union_all`, `intersect` or `except` branches. Branches select primary keys and may have independent filters, sorting and limits. Load calculations on the outer query. Set operations compare document identities. Combined reads use `$unionWith`, so run them outside transactions. Attribute tenancy and writes over combinations are unsupported.

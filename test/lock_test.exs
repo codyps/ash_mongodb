@@ -1,0 +1,83 @@
+defmodule LockTest do
+  use ExUnit.Case, async: true
+  require Ash.Query
+  alias AshMongoDB.Sandbox
+
+  setup do
+    :ok = Sandbox.checkout()
+    for n <- 1..3, do: Ash.create!(Author, %{name: to_string(n), score: n})
+    :ok
+  end
+
+  defp locked(n), do: Author |> Ash.Query.filter(score == ^n) |> Ash.Query.lock(:for_update)
+
+  test "lock requires a transaction and refuses unsupported lock types" do
+    assert {:error, e} = Ash.read(locked(1))
+    assert Exception.message(e) =~ "active Ash transaction"
+    refute Ash.Query.lock(Author, :skip_locked).valid?
+  end
+
+  test "a second transaction conflicts only on rows selected by the first" do
+    assert {:ok, :done} =
+             Ash.transaction(Author, fn ->
+               q =
+                 Author
+                 |> Ash.Query.sort(:score)
+                 |> Ash.Query.limit(1)
+                 |> Ash.Query.lock(:for_update)
+
+               assert [%{score: 1}] = Ash.read!(q)
+
+               assert {:ok, [%{score: 2}]} =
+                        Task.async(fn ->
+                          Ash.transaction(Author, fn -> Ash.read!(locked(2)) end)
+                        end)
+                        |> Task.await()
+
+               assert {:error, conflict} =
+                        Task.async(fn ->
+                          Ash.transaction(Author, fn -> Ash.read!(locked(1)) end)
+                        end)
+                        |> Task.await()
+
+               assert Exception.message(conflict) =~ ~r/write ?conflict/i
+               :done
+             end)
+
+    assert {:ok, [%{score: 1}]} = Ash.transaction(Author, fn -> Ash.read!(locked(1)) end)
+
+    for doc <- Mongo.find(TestRepo, "authors", %{}, Sandbox.options(TestRepo)) do
+      refute Enum.any?(Map.keys(doc), &String.starts_with?(&1, "__ash_lock_"))
+    end
+  end
+
+  test "context tenants lock independently and an empty read locks nothing" do
+    for tenant <- ["one", "two"], do: Ash.create!(TenantItem, %{name: "item"}, tenant: tenant)
+    query = Ash.Query.lock(TenantItem, :for_update)
+
+    assert {:ok, :done} =
+             Ash.transaction(TenantItem, fn ->
+               assert [%{name: "item"}] = Ash.read!(query, tenant: "one")
+               assert [] = Ash.read!(Ash.Query.filter(query, name == "missing"), tenant: "one")
+
+               assert {:ok, [_]} =
+                        Task.async(fn ->
+                          Ash.transaction(TenantItem, fn -> Ash.read!(query, tenant: "two") end)
+                        end)
+                        |> Task.await()
+
+               :done
+             end)
+  end
+
+  test "rollback releases locks and undoes subsequent updates" do
+    assert :done =
+             Sandbox.rollback(Author, fn ->
+               [a] = Ash.read!(locked(1))
+               Ash.update!(a, %{score: 10})
+               :done
+             end)
+
+    assert {:ok, [%{score: 1}]} = Ash.transaction(Author, fn -> Ash.read!(locked(1)) end)
+  end
+end

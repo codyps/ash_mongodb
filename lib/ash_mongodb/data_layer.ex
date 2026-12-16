@@ -24,6 +24,7 @@ defmodule AshMongoDB.DataLayer do
   def source(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection)
   defp opts(r, scope), do: Connection.options(r, scope)
 
+  def can?(_, {:lock, :for_update}), do: true
   def can?(r, :combine), do: Info.multitenancy_strategy(r) != :attribute
 
   def can?(r, {:combine, op}),
@@ -60,6 +61,7 @@ defmodule AshMongoDB.DataLayer do
     do: %{
       resource: r,
       domain: domain,
+      lock: nil,
       combinations: [],
       aggregate_branches: nil,
       filter: nil,
@@ -88,6 +90,9 @@ defmodule AshMongoDB.DataLayer do
   end
 
   def combination_of(_, _, _), do: {:error, "a base query must come first"}
+
+  def lock(%{combinations: []} = q, :for_update, _), do: {:ok, %{q | lock: :for_update}}
+  def lock(_, _, _), do: {:error, ArgumentError.exception("MongoDB cannot lock a combined query")}
 
   def set_tenant(_, q, tenant), do: {:ok, %{q | tenant: tenant}}
   def select(q, s, _), do: {:ok, %{q | select: s}}
@@ -146,7 +151,56 @@ defmodule AshMongoDB.DataLayer do
   def run_query(q, r) do
     Operation.run(r, :read, fn ->
       {p, extra} = Pipeline.read(q)
-      with {:ok, docs} <- fetch(r, p, q), do: {:ok, Enum.map(docs, &Document.load(r, &1, extra))}
+
+      with :ok <- check_lock(q),
+           {:ok, docs} <- fetch(r, p, q),
+           :ok <- lock_rows(q, docs) do
+        {:ok, Enum.map(docs, &Document.load(r, &1, extra))}
+      end
+    end)
+  end
+
+  defp check_lock(%{lock: nil}), do: :ok
+
+  defp check_lock(q) do
+    if in_transaction?(q.resource),
+      do: :ok,
+      else: {:error, ArgumentError.exception(":for_update requires an active Ash transaction")}
+  end
+
+  defp lock_rows(%{lock: nil}, _), do: :ok
+
+  # Both writes run in the same transaction. MongoDB holds the document write
+  # conflicts until commit even after the temporary field has been removed.
+  defp lock_rows(%{resource: r} = q, docs) do
+    marker = "__ash_lock_" <> Base.encode16(:crypto.strong_rand_bytes(12))
+
+    docs
+    |> Enum.map(&Document.identity(r, Document.primary_key(r, &1)))
+    |> Enum.uniq()
+    |> Enum.chunk_every(1000)
+    |> Enum.each(fn ids ->
+      count = length(ids)
+      sel = %{"_id" => %{"$in" => ids}}
+
+      for {guard, op} <- [{%{"$exists" => false}, "$set"}, {true, "$unset"}] do
+        case Mongo.update_many(
+               repo(r),
+               source(r),
+               Map.put(sel, marker, guard),
+               %{op => %{marker => true}},
+               opts(r, q)
+             ) do
+          {:ok, %{modified_count: ^count}} ->
+            :ok
+
+          {:ok, _} ->
+            rollback(r, RuntimeError.exception("MongoDB could not lock every selected document"))
+
+          {:error, error} ->
+            rollback(r, error)
+        end
+      end
     end)
   end
 
@@ -180,7 +234,9 @@ defmodule AshMongoDB.DataLayer do
     Operation.run(r, :lateral, fn ->
       {src, p, extra} = Pipeline.lateral(q, parents, path)
 
-      with {:ok, docs} <- fetch(src, p, q) do
+      with :ok <- check_lock(q),
+           {:ok, docs} <- fetch(src, p, q),
+           :ok <- lock_rows(q, docs) do
         {:ok,
          Enum.map(docs, fn doc ->
            Document.load(r, doc, extra)
