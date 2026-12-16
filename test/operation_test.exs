@@ -158,6 +158,13 @@ defmodule OperationTest do
     assert_received {%{inserted: 1, updated: 1, unchanged: 1}, %{operation: :upsert}}
     Ash.bulk_update!(FastItem, :update, %{value: 2}, strategy: :atomic)
     assert_received {%{updated: 2, unchanged: 2}, %{operation: :update}}
+
+    changesets =
+      for {id, value} <- [{1, 8}, {2, 2}],
+          do: Ash.Changeset.for_update(Ash.get!(FastItem, id), :update, %{value: value})
+
+    assert :ok = AshMongoDB.DataLayer.update_many(FastItem, changesets, return_records?: false)
+    assert_received {%{updated: 1, unchanged: 1}, %{operation: :update}}
     Ash.bulk_destroy!(FastItem, :destroy, %{}, strategy: :atomic)
     assert_received {%{deleted: 4}, %{operation: :destroy}}
   end

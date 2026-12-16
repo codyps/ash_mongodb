@@ -739,7 +739,7 @@ defmodule AshMongoDB.DataLayer do
           {:ok, []}
 
         _ ->
-          with {:ok, _} <-
+          with {:ok, res} <-
                  Mongo.update(repo(r), source(r), updates, opts(r, c))
                  |> Pipeline.translate_error(c.atomics) do
             if o[:return_records?] do
@@ -760,6 +760,7 @@ defmodule AshMongoDB.DataLayer do
                 {:ok, rows}
               end
             else
+              Operation.counts(r, :update, res)
               {:ok, []}
             end
           end
