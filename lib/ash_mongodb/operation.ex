@@ -3,6 +3,19 @@ defmodule AshMongoDB.Operation do
   alias Ash.Resource.Info
   alias Ash.Error.Changes.{InvalidAttribute, InvalidChanges}
 
+  def counts(r, :destroy, %Mongo.DeleteResult{deleted_count: n}),
+    do: counts(r, :destroy, %{deleted: n})
+
+  def counts(r, :update, %Mongo.UpdateResult{matched_count: m, modified_count: n}),
+    do: counts(r, :update, %{updated: n, unchanged: m - n})
+
+  def counts(r, op, measurements),
+    do:
+      :telemetry.execute([:ash_mongodb, :write, :counts], measurements, %{
+        resource: r,
+        operation: op
+      })
+
   def run(r, op, fun) do
     metadata = %{resource: r, operation: op}
 
@@ -23,11 +36,11 @@ defmodule AshMongoDB.Operation do
 
   defp measurements(op, {:ok, rows})
        when op in [:bulk_create, :update_many, :update_query, :destroy_query] and is_list(rows) do
-    Enum.frequencies_by(rows, &AshMongoDB.outcome/1)
+    Enum.frequencies_by(rows, &AshMongoDB.outcome/1) |> Map.delete(nil)
   end
 
   defp measurements(op, {:ok, row}) when op in [:create, :update, :upsert] and is_struct(row) do
-    %{AshMongoDB.outcome(row) => 1}
+    if outcome = AshMongoDB.outcome(row), do: %{outcome => 1}, else: %{}
   end
 
   defp measurements(_, _), do: %{}

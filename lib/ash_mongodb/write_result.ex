@@ -27,9 +27,17 @@ defmodule AshMongoDB.WriteResult do
   @outcomes [:inserted, :updated, :unchanged, :skipped, :deleted]
 
   @doc false
+  def track_updates?(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :track_updates?, true)
+
   def load(r, operation, before, current, c, extras \\ []) do
     record = Document.load(r, current || before, extras)
 
+    if operation == :update and !track_updates?(r),
+      do: record,
+      else: attach(record, r, operation, before, current, c)
+  end
+
+  defp attach(record, r, operation, before, current, c) do
     fields =
       for a <- Info.attributes(r),
           key = Document.field(r, a.name),

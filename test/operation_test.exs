@@ -111,4 +111,54 @@ defmodule OperationTest do
 
     assert Ash.get!(Author, a.id).name == "required"
   end
+
+  test "fast update mode preserves the upsert outcome and returns fresh values" do
+    a = Ash.create!(FastItem, %{id: 1, value: 5})
+
+    for value <- 6..7 do
+      row = Ash.update!(a, %{}, action: :bump)
+      assert row.value == value
+      assert is_nil(AshMongoDB.write_result(row))
+    end
+
+    assert false ==
+             AshMongoDB.upsert_changed?(
+               Ash.create!(FastItem, %{id: 1, value: 7}, upsert?: true, upsert_fields: [:value])
+             )
+
+    result = Ash.bulk_update!(FastItem, :bump, %{}, strategy: :atomic, return_records?: true)
+    assert [%{value: 8}] = result.records
+    assert is_nil(AshMongoDB.bulk_summary(result).updated)
+  end
+
+  test "native counts include no-ops without returning records" do
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:ash_mongodb, :write, :counts],
+        &__MODULE__.handle_event/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    rows = for i <- 1..3, do: %{id: i, value: i}
+    Ash.bulk_create!(rows, FastItem, :create)
+    assert_received {%{inserted: 3}, %{operation: :create}}
+
+    Ash.bulk_create!(
+      [%{id: 1, value: 2}, %{id: 2, value: 2}, %{id: 4, value: 4}],
+      FastItem,
+      :create,
+      upsert?: true,
+      upsert_fields: [:value]
+    )
+
+    assert_received {%{inserted: 1, updated: 1, unchanged: 1}, %{operation: :upsert}}
+    Ash.bulk_update!(FastItem, :update, %{value: 2}, strategy: :atomic)
+    assert_received {%{updated: 2, unchanged: 2}, %{operation: :update}}
+    Ash.bulk_destroy!(FastItem, :destroy, %{}, strategy: :atomic)
+    assert_received {%{deleted: 4}, %{operation: :destroy}}
+  end
 end

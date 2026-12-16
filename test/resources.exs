@@ -13,6 +13,7 @@ defmodule TestDomain do
     resource(Measurement)
     resource(VersionedPrice)
     resource(CatalogItem)
+    resource(FastItem)
   end
 end
 
@@ -542,5 +543,29 @@ defmodule CatalogItem do
   actions do
     default_accept(:*)
     defaults([:create, :read])
+  end
+end
+
+defmodule FastItem do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("fast")
+    track_updates?(false)
+  end
+
+  attributes do
+    attribute(:id, :integer, public?: true, primary_key?: true, allow_nil?: false)
+    attribute(:value, :integer, public?: true)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :update, :destroy])
+
+    update :bump do
+      change(atomic_update(:value, expr(value + 1)))
+    end
   end
 end

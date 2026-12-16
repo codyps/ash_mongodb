@@ -135,6 +135,10 @@ Write spans add counts for observed outcomes such as `:inserted` and `:unchanged
 
 ## Inspecting a write
 
+Add `track_updates?(false)` in a resource’s `mongodb` block to skip per-record update metadata and the guarded read on single computed updates. The default is true. Creates, upserts and deletes retain their outcomes. Simple bulk upserts reconstruct literal assignments from one pre-image read.
+
+Subscribe to `[:ash_mongodb, :write, :counts]` for native insert, distinct-key upsert, update and delete batch counts when records are omitted. Measurements are per driver command before commit. Retries may emit multiple events. These counts exclude joined, temporal and per-record fallback writes. Use returned records for a complete per-input summary.
+
 ```elixir
 result = AshMongoDB.write_result(record)
 AshMongoDB.outcome(record)          # :inserted, :updated, :unchanged, :skipped or :deleted

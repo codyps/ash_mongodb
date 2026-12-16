@@ -10,6 +10,7 @@ defmodule AshMongoDB.DataLayer do
     schema: [
       repo: [type: :atom, required: true],
       collection: [type: :string, required: true],
+      track_updates?: [type: :boolean, default: true],
       previous_values: [type: {:list, :atom}, default: []],
       indexes: [type: {:list, :keyword_list}, default: []]
     ]
@@ -593,26 +594,35 @@ defmodule AshMongoDB.DataLayer do
         end)
 
       if o[:return_records?] do
-        # Mongo.update reports only the batch's total modified count. Read
-        # both snapshots in this transaction to attribute changes per input.
+        # These assignments are all literal. Rebuild the post-image from
+        # the transactional pre-image just as for a single simple upsert.
         matches = Enum.map(updates, & &1[:q])
         pipeline = [%{"$match" => %{"$or" => matches}}]
 
         with {:ok, before} <- fetch(r, pipeline, hd(cs)),
-             {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))),
-             {:ok, docs} <- fetch(r, pipeline, hd(cs)) do
+             {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))) do
           previous = Map.new(before, &{Map.take(&1, fields), &1})
-          current = Map.new(docs, &{Map.take(&1, fields), &1})
 
           {:ok,
-           Enum.zip_with(matches, cs, fn match, c ->
-             doc = Map.fetch!(current, match)
-             old = previous[match]
+           Enum.zip_with(updates, cs, fn update, c ->
+             old = previous[update[:q]]
+             u = update[:u]
+             doc = Map.merge(old || bson_document(u["$setOnInsert"]), bson_document(u["$set"]))
              WriteResult.load(r, :upsert, old, doc, c)
            end)}
         end
       else
-        with {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))), do: {:ok, []}
+        with {:ok, res} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))) do
+          inserts = length(res.upserted_ids || [])
+
+          Operation.counts(r, :upsert, %{
+            inserted: inserts,
+            updated: res.modified_count,
+            unchanged: length(cs) - inserts - res.modified_count
+          })
+
+          {:ok, []}
+        end
       end
     else
       # Repeated keys and guarded expressions must observe earlier writes.
@@ -641,6 +651,8 @@ defmodule AshMongoDB.DataLayer do
     docs = Enum.map(cs, &document(r, &1))
 
     with {:ok, _} <- Mongo.insert_many(repo(r), source(r), docs, opts(r, hd(cs))) do
+      unless o[:return_records?], do: Operation.counts(r, :create, %{inserted: length(docs)})
+
       {:ok,
        if(o[:return_records?],
          do: Enum.zip_with(docs, cs, &WriteResult.load(r, :create, nil, &1, &2)),
@@ -926,7 +938,7 @@ defmodule AshMongoDB.DataLayer do
   defp write_one(kind, r, c, match, o) do
     cond do
       !o[:return_records?] ->
-        with {:ok, _} <- mutate(kind, r, c, match), do: :ok
+        no_return(kind, r, c, match)
 
       kind == :update ->
         with {:ok, row} <- update_returning(r, c, match),
@@ -945,7 +957,16 @@ defmodule AshMongoDB.DataLayer do
 
   # Literal assignments can reconstruct the post-image from a single findAndModify.
   @guard_retries 32
-  defp update_returning(r, %{atomics: []} = c, match) do
+  defp update_returning(r, c, match) do
+    if WriteResult.track_updates?(r) do
+      tracked_update(r, c, match)
+    else
+      with {:ok, res} <- modify(r, c, match),
+           do: {:ok, if(res.value, do: Document.load(r, res.value))}
+    end
+  end
+
+  defp tracked_update(r, %{atomics: []} = c, match) do
     with {:ok, res} <-
            Mongo.find_one_and_update(
              repo(r),
@@ -963,7 +984,7 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
-  defp update_returning(r, c, match) do
+  defp tracked_update(r, c, match) do
     [%{"$set" => fields}] = changes(r, c)
     update_expression(r, c, match, Map.keys(fields), @guard_retries)
   end
@@ -1029,16 +1050,26 @@ defmodule AshMongoDB.DataLayer do
   defp write_many(kind, r, c, pipeline, extras, o) do
     case {pipeline, o[:return_records?]} do
       {[], return} when return != true ->
-        with {:ok, _} <- mutate(kind, r, c, %{}), do: :ok
+        no_return(kind, r, c, %{})
 
       {[%{"$match" => match}], return} when return != true ->
-        with {:ok, _} <- mutate(kind, r, c, match), do: :ok
+        no_return(kind, r, c, match)
 
       _ ->
+        keys = Map.keys(c.attributes) ++ Keyword.keys(c.atomics)
+        touched = Enum.map(keys, &Document.field(r, &1))
+
         select =
-          if o[:return_records?],
-            do: [],
-            else: [%{"$project" => %{"_id" => 1}}]
+          cond do
+            !o[:return_records?] or (kind == :update and !WriteResult.track_updates?(r)) ->
+              [%{"$project" => %{"_id" => 1}}]
+
+            kind == :destroy ->
+              []
+
+            true ->
+              [%{"$project" => Map.new(["_id" | touched], &{&1, 1})}]
+          end
 
         with {:ok, docs} <- fetch(r, pipeline ++ select, c) do
           docs
@@ -1047,10 +1078,14 @@ defmodule AshMongoDB.DataLayer do
           |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
             sel = %{"_id" => %{"$in" => Enum.map(batch, & &1["_id"])}}
 
-            with {:ok, _} <- mutate(kind, r, c, sel),
+            with {:ok, res} <- mutate(kind, r, c, sel),
                  {:ok, rows} <- returning(kind, r, c, sel, batch, o) do
+              unless o[:return_records?], do: Operation.counts(r, kind, res)
+
               records =
                 Enum.zip_with(batch, rows, fn old, doc ->
+                  old = if kind == :update, do: Map.merge(Map.drop(doc, touched), old), else: old
+
                   WriteResult.load(r, kind, old, if(kind == :update, do: doc), c, extras)
                   |> Bulk.put_metadata(c)
                 end)
@@ -1098,6 +1133,10 @@ defmodule AshMongoDB.DataLayer do
       [return_document: :after] ++ opts(r, c)
     )
     |> Pipeline.translate_error(c.atomics)
+  end
+
+  defp no_return(kind, r, c, match) do
+    with {:ok, res} <- mutate(kind, r, c, match), do: Operation.counts(r, kind, res)
   end
 
   defp mutate(:update, r, c, sel) do
