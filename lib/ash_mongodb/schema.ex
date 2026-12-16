@@ -63,6 +63,7 @@ defmodule AshMongoDB.Schema do
       raise ArgumentError, "indexes require distinct names and ordered non-empty keys"
     end
 
+    :ok = AshMongoDB.Sharding.validate!(resource, indexes)
     Enum.sort_by(indexes, & &1[:name])
   end
 
@@ -70,6 +71,7 @@ defmodule AshMongoDB.Schema do
   def ensure_indexes(resource, extra \\ [], options \\ []) do
     repo = DataLayer.repo(resource)
     indexes = indexes(resource) ++ extra
+    :ok = AshMongoDB.Sharding.validate!(resource, indexes)
 
     if indexes == [],
       do: :ok,

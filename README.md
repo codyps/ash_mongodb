@@ -627,3 +627,34 @@ Consistency.snapshot(Author, fn -> {:ok, Ash.count!(Author)} end,
 Scope options before an action starts a transaction. Causal sessions use majority reads and writes on one topology. Keep calls serial in the opening process or use the awaited task helper. Independent tasks do not inherit the session. Snapshot transactions establish the snapshot at entry, including when the callback writes first. Pass a context tenant for the initial snapshot read. Return `:ok` or `{:ok, result}` to commit or `{:error, reason}` to roll back. Callback deadlines and commit limits are separate. A positive retry window may repeat a callback, so only enable it for idempotent work.
 
 Migration locks normally fail closed. Set `config :ash_mongodb, recover_after_ms: 60_000` to allow a local monitor to release the exact owner token after the owner process dies and a grace period elapses. Choose a grace period that allows outstanding server commands to finish. A lost VM still requires manual inspection and cleanup.
+
+## Collection settings, file references and schema evolution
+
+```elixir
+mongodb do
+  repo(MyApp.Mongo)
+  collection("assets")
+  collection_options(collation: %{locale: "en", strength: 2})
+  document_upgrades([
+    [%{"$set" => %{"title" => "$old_title"}}, %{"$unset" => "old_title"}]
+  ])
+end
+
+attributes do
+  uuid_primary_key :id
+  attribute :title, :string
+  attribute :file, AshMongoDB.GridFile
+end
+```
+
+Run `AshMongoDB.Storage.provision(Asset)` before creating indexes or writing the first document. Collection collation applies to the entire collection. Use `GridFile.upload!(Asset, "report", File.stream!(path))` to obtain a file reference for an Ash action, then enumerate `GridFile.stream!(Asset, record.file)` on download. Pass the same context tenant each time. The helpers are for trusted code. Authorize access before streaming. Uploads are separate from record writes. Clean up unused files with `GridFile.delete(Asset, file)`.
+
+Document upgrades are append-only lists of trusted MongoDB update pipelines. Reserve `__ash_version`. New inserts receive the current version. Existing unversioned records start at zero. `AshMongoDB.Versioning.upgrade(Asset)` advances outdated records one atomic step per document and returns the count of applied steps. `Versioning.get!(Asset, id)` upgrades a single key then calls Ash. Ordinary reads and updates leave old versions untouched. Upgrade stored data before querying or upserting on changed fields. This trusted migration path requires a dedicated non-temporal collection without authorizers, base filters or attribute tenancy.
+
+## Sharding
+
+Declare `shard_key(org: 1, id: :hashed)` in the MongoDB block using ordered Ash attributes. Index generation checks that declared unique indexes begin with those fields. Cluster administration is explicit. Run `AshMongoDB.Sharding.status(Resource)` through mongos to compare the ordered live key. The operation reads config.collections. `apply_key/1` shards an unsharded collection and refuses key drift. Provision required indexes and the database first. Context tenancy takes a `tenant:` option.
+
+`Sharding.assign_zone(Resource, "second", "east")` changes cluster-wide membership. Use `zone_range(Resource, lower, upper, "east")` for a half-open range on an already sharded collection or pass nil to remove it. Supply native key values in declared order, including hashed values for hashed fields. See the [two-shard test](integration/shards.exs).
+
+The pinned MongoDB driver does not support the encrypted BSON subtype used by native client-side field encryption and Queryable Encryption. Those features are unavailable.

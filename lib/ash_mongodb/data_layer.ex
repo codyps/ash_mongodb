@@ -10,6 +10,9 @@ defmodule AshMongoDB.DataLayer do
     schema: [
       repo: [type: :atom, required: true],
       collection: [type: :string, required: true],
+      collection_options: [type: :keyword_list, default: []],
+      document_upgrades: [type: {:list, {:list, {:map, :string, :any}}}, default: []],
+      shard_key: [type: :keyword_list, default: []],
       track_updates?: [type: :boolean, default: true],
       validate_documents?: [type: :boolean, default: false],
       identity_collations: [type: :keyword_list, default: []],
@@ -460,6 +463,7 @@ defmodule AshMongoDB.DataLayer do
 
     Document.dump(r, Map.take(record, Enum.map(Info.attributes(r), & &1.name)))
     |> Map.put("_id", Document.identity(r, record))
+    |> AshMongoDB.Versioning.stamp(r)
   end
 
   def create(r, c) do

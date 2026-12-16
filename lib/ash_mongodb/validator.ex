@@ -58,7 +58,14 @@ defmodule AshMongoDB.Validator do
              ] ->
           ["date"]
 
-        x when x in [Ash.Type.Map, Ash.Type.Range, AshMongoDB.Point] ->
+        x
+        when x in [
+               Ash.Type.Map,
+               Ash.Type.Range,
+               AshMongoDB.Point,
+               AshMongoDB.Geometry,
+               AshMongoDB.GridFile
+             ] ->
           ["object"]
 
         _ ->

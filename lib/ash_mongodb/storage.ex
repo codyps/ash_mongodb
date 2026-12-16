@@ -8,6 +8,11 @@ defmodule AshMongoDB.Storage do
     Connection.options(r, Map.new(opts))
   end
 
+  @doc "Provision the resource's declared collection options."
+  def provision(r, opts \\ []) do
+    create(r, Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection_options, []), opts)
+  end
+
   @doc "Create a collection with native options, including capped or time-series collections."
   def create(r, options, opts \\ []) do
     options =

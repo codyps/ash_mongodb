@@ -8,9 +8,18 @@ defmodule ShardsTest do
     db = AshMongoDB.Sandbox.options(TestRepo)[:database]
     ns = db <> ".fast"
 
+    assert {:ok, _} =
+             Mongo.command(TestRepo, [enableSharding: db, primaryShard: "first"],
+               database: "admin"
+             )
+
+    alias AshMongoDB.Sharding
+    assert :unsharded = Sharding.status(FastItem)
+    assert {:ok, _} = Sharding.apply_key(FastItem)
+    assert :current = Sharding.status(FastItem)
+    assert {:ok, :unchanged} = Sharding.apply_key(FastItem)
+
     for cmd <- [
-          [enableSharding: db, primaryShard: "first"],
-          [shardCollection: ns, key: %{_id: 1}],
           [split: ns, middle: %{_id: 0}],
           [moveChunk: ns, find: %{_id: 1}, to: "second"]
         ] do
@@ -21,5 +30,8 @@ defmodule ShardsTest do
     result = Ash.bulk_update!(FastItem, :bump, %{}, strategy: :atomic, return_records?: true)
     assert Enum.sort(Enum.map(result.records, & &1.value)) == [2, 3]
     assert Ash.count!(FastItem) == 2
+    assert {:ok, _} = Sharding.assign_zone(FastItem, "second", "positive")
+    assert {:ok, _} = Sharding.zone_range(FastItem, [0], [100], "positive")
+    assert {:ok, _} = Sharding.zone_range(FastItem, [0], [100], nil)
   end
 end

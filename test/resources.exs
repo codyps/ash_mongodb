@@ -4,6 +4,7 @@ defmodule TestDomain do
   resources do
     resource(Author)
     resource(AuthorView)
+    resource(Asset)
     resource(AuthorSummary)
     resource(SummaryView)
     resource(Post)
@@ -570,6 +571,7 @@ defmodule FastItem do
   mongodb do
     repo(TestRepo)
     collection("fast")
+    shard_key(id: 1)
     validate_documents?(true)
     track_updates?(false)
   end
@@ -875,5 +877,33 @@ for {resource, source, mode, collection} <- [
     actions do
       defaults([:read])
     end
+  end
+end
+
+defmodule Asset do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("assets")
+    collection_options(collation: %{locale: "en", strength: 2})
+
+    document_upgrades([
+      [%{"$set" => %{"title" => "$legacy"}}, %{"$unset" => "legacy"}],
+      [%{"$set" => %{"title" => %{"$toUpper" => "$title"}}}]
+    ])
+
+    shard_key(id: 1)
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:file, AshMongoDB.GridFile, public?: true)
+    attribute(:title, :string, public?: true)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
   end
 end
