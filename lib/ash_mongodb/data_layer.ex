@@ -626,7 +626,7 @@ defmodule AshMongoDB.DataLayer do
     pipeline = if guard == %{}, do: pipeline, else: [%{"$match" => guard} | pipeline]
 
     case pipeline do
-      [%{"$match" => %{"_id" => _} = match}] ->
+      [%{"$match" => %{"_id" => %{"$eq" => _}} = match}] ->
         write_one(kind, r, c, match, o)
 
       _ ->

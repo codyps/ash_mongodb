@@ -199,6 +199,45 @@ defmodule AshMongoDB.Pipeline do
   def filter(_, nil), do: []
 
   def filter(r, %Ash.Filter{expression: e}), do: filter(r, e)
+  # Filter on local attributes before materializing lookup arrays. Splitting is
+  # valid for a top-level AND only. OR and NOT keep their three-valued logic.
+  def filter(r, %BooleanExpression{op: :and} = e) do
+    parts = Enum.map(conjuncts(e), &filter(r, &1))
+    {local, joined} = Enum.split_with(parts, &match?([%{"$match" => _}], &1))
+    Enum.concat(local ++ joined)
+  end
+
+  def filter(
+        r,
+        %{
+          operator: :in,
+          left: %Ref{
+            relationship_path: [],
+            attribute: %Ash.Resource.Attribute{name: name, type: t}
+          },
+          right: values
+        } = e
+      )
+      when t != Ash.Type.CiString and (is_list(values) or is_struct(values, MapSet)) do
+    if Enum.all?(values, &(is_binary(&1) or is_number(&1) or is_boolean(&1))) do
+      [%{"$match" => %{Document.field(r, name) => %{"$in" => Enum.to_list(values)}}}]
+    else
+      expression_filter(r, e)
+    end
+  end
+
+  # Query comparisons use type bracketing, so null and missing numeric
+  # attributes stay excluded without wrapping the indexed key in $expr.
+  @ranges %{:> => "$gt", :< => "$lt", :>= => "$gte", :<= => "$lte"}
+  def filter(r, %{
+        operator: op,
+        left: %Ref{relationship_path: [], attribute: %Ash.Resource.Attribute{name: name, type: t}},
+        right: v
+      })
+      when is_map_key(@ranges, op) and t in [Ash.Type.Integer, Ash.Type.Float] and is_number(v) do
+    [%{"$match" => %{Document.field(r, name) => %{Map.fetch!(@ranges, op) => v}}}]
+  end
+
   # Keep scalar lookups indexable and data separate from Mongo operators.
   def filter(r, %{
         operator: :==,
@@ -209,7 +248,14 @@ defmodule AshMongoDB.Pipeline do
     [%{"$match" => %{Document.field(r, name) => %{"$eq" => v}}}]
   end
 
-  def filter(r, f) do
+  def filter(r, f), do: expression_filter(r, f)
+
+  defp conjuncts(%BooleanExpression{op: :and, left: left, right: right}),
+    do: conjuncts(left) ++ conjuncts(right)
+
+  defp conjuncts(e), do: [e]
+
+  defp expression_filter(r, f) do
     {steps, value} = expr(r, f)
     steps ++ [%{"$match" => %{"$expr" => value}}]
   end

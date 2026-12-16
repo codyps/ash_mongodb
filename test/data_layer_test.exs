@@ -34,6 +34,55 @@ defmodule DataLayerTest do
     assert [] == Ash.read!(Author)
   end
 
+  test "a selective root predicate runs before lookups in either order" do
+    a = seed()
+    b = Ash.read_one!(Ash.Query.filter(Author, name == "Bob"))
+    ids = [a.id, b.id]
+
+    for q <- [
+          Ash.Query.filter(Author, exists(posts, likes > 5) and id in ^ids),
+          Ash.Query.filter(Author, id in ^ids and exists(posts, likes > 5))
+        ] do
+      assert {:ok, [%{"$match" => %{"_id" => %{"$in" => keys}}}, %{"$lookup" => _} | _]} =
+               AshMongoDB.pipeline(q)
+
+      assert Enum.sort(keys) == Enum.sort(ids)
+      assert [%{name: "Alice"}] = Ash.read!(q)
+    end
+
+    assert length(Ash.read!(Ash.Query.filter(Author, exists(posts, likes > 5) or id == ^b.id))) ==
+             2
+  end
+
+  test "numeric ranges exclude missing and nil fields and preserve both bounds" do
+    for {name, n} <- [{"low", 1}, {"mid", 2}, {"high", 3}, {"null", nil}], do: author(name, n)
+
+    {:ok, _} =
+      Mongo.insert_one(
+        TestRepo,
+        "authors",
+        %{"_id" => Ash.UUID.generate(), "name" => "absent"},
+        Sandbox.options(TestRepo)
+      )
+
+    q = Ash.Query.filter(Author, score >= 2 and score < 3)
+    assert [%{name: "mid"}] = Ash.read!(q)
+    assert {:ok, stages} = AshMongoDB.pipeline(q)
+    assert %{"$match" => %{"score" => %{"$gte" => 2}}} in stages
+    assert %{"$match" => %{"score" => %{"$lt" => 3}}} in stages
+    assert Ash.count!(Ash.Query.filter(Author, score < 2)) == 1
+  end
+
+  test "multiple primary keys update and destroy every target" do
+    ids = for name <- ["one", "two"], do: author(name).id
+    author("untouched")
+    q = Ash.Query.filter(Author, id in ^ids)
+    assert %{status: :success} = Ash.bulk_update!(q, :bump, %{}, strategy: :atomic)
+    assert [3, 3] = Enum.map(Ash.read!(q), & &1.score)
+    assert %{status: :success} = Ash.bulk_destroy!(q, :destroy, %{}, strategy: :atomic)
+    assert [%{name: "untouched"}] = Ash.read!(Author)
+  end
+
   test "exists and nested exists" do
     seed()
     assert [%{name: "Alice"}] = Ash.read!(Ash.Query.filter(Author, exists(posts, likes > 4)))
