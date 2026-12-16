@@ -13,6 +13,9 @@ defmodule AshMongoDB.DataLayer do
       track_updates?: [type: :boolean, default: true],
       validate_documents?: [type: :boolean, default: false],
       identity_collations: [type: :keyword_list, default: []],
+      prefer_transaction?: [type: :boolean, default: true],
+      write_retry_seconds: [type: :non_neg_integer],
+      reference_messages: [type: :keyword_list, default: []],
       references: [type: {:list, :atom}, default: []],
       on_delete: [type: :keyword_list, default: []],
       previous_values: [type: {:list, :atom}, default: []],
@@ -22,6 +25,9 @@ defmodule AshMongoDB.DataLayer do
   use Spark.Dsl.Extension,
     sections: [@mongo],
     transformers: [AshMongoDB.InstallAggregatePreparation]
+
+  def prefer_transaction?(r),
+    do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :prefer_transaction?, true)
 
   def codegen(args), do: Mix.Tasks.AshMongodb.GenerateMigrations.run(args)
   def migrate(args), do: Mix.Tasks.AshMongodb.Migrate.run(args)
@@ -158,20 +164,38 @@ defmodule AshMongoDB.DataLayer do
   def add_calculations(q, c, _), do: {:ok, %{q | calculations: q.calculations ++ c}}
 
   @doc false
-  def fetch(r, p, scope) do
+  def fetch(r, p, scope), do: fetch(r, p, scope, nil)
+
+  defp fetch(r, p, scope, decode) do
     options = Map.get(scope, :read_options, [])
 
     if in_transaction?(r) and options[:read_preference] not in [nil, %{mode: :primary}],
       do: raise(ArgumentError, "MongoDB transactions require primary reads")
 
-    case Mongo.aggregate(repo(r), source(r), p, options ++ opts(r, scope)) do
+    case cursor(r, p, options ++ opts(r, scope)) do
       {:error, e} ->
         {:error, e}
 
       %Mongo.Stream{} = stream ->
         # Mongo accepts maxTimeMS on aggregate, but not on ordinary getMore.
         cursor = %{stream | opts: Keyword.delete(stream.opts, :max_time)}
-        {:ok, Enum.to_list(cursor)}
+        {:ok, if(decode, do: Enum.map(cursor, decode), else: Enum.to_list(cursor))}
+    end
+  end
+
+  # A plain selection needs no aggregation. Never reorder pipeline stages.
+  defp cursor(r, p, opts) do
+    case {opts[:allow_disk_use], p} do
+      {nil, [%{"$match" => match}, %{"$project" => fields}]}
+      when not is_map_key(match, "$text") ->
+        Mongo.find(repo(r), source(r), match, [projection: fields] ++ opts)
+
+      {nil, [%{"$match" => match}, %{"$limit" => n}, %{"$project" => fields}]}
+      when not is_map_key(match, "$text") ->
+        Mongo.find(repo(r), source(r), match, [projection: fields, limit: n] ++ opts)
+
+      _ ->
+        Mongo.aggregate(repo(r), source(r), p, opts)
     end
   end
 
@@ -198,9 +222,14 @@ defmodule AshMongoDB.DataLayer do
       {p, extra} = Pipeline.read(q)
 
       with :ok <- check_lock(q),
-           {:ok, docs} <- fetch(r, p, q),
-           :ok <- lock_rows(q, docs) do
-        {:ok, Enum.map(docs, &Document.load(r, &1, extra))}
+           decode = &Document.load(r, &1, extra) do
+        if q.lock do
+          with {:ok, docs} <- fetch(r, p, q),
+               :ok <- lock_rows(q, docs),
+               do: {:ok, Enum.map(docs, decode)}
+        else
+          fetch(r, p, q, decode)
+        end
       end
     end)
   end
@@ -364,7 +393,11 @@ defmodule AshMongoDB.DataLayer do
     atomic(r, fn -> Connection.with_deadline(timeout, fn -> {:ok, fun.()} end) end, 0)
   end
 
-  defp atomic(r, fun, retries \\ Application.get_env(:ash_mongodb, :write_retry_seconds, 0)) do
+  defp atomic(r, fun, retries \\ nil) do
+    retries =
+      retries || Spark.Dsl.Extension.get_opt(r, [:mongodb], :write_retry_seconds) ||
+        Application.get_env(:ash_mongodb, :write_retry_seconds, 0)
+
     cond do
       in_transaction?(r) ->
         fun.()

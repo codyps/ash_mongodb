@@ -623,7 +623,8 @@ defmodule Folder do
   mongodb do
     repo(TestRepo)
     collection("folders")
-    on_delete(items: :cascade, bookmarks: :restrict, children: :cascade)
+    on_delete(items: :cascade, bookmarks: :restrict, children: :cascade, links: :nilify)
+    reference_messages(bookmarks: "remove the bookmarks first")
     references([:parent])
   end
 
@@ -636,6 +637,10 @@ defmodule Folder do
 
     has_many :children, Folder do
       destination_attribute(:parent_id)
+    end
+
+    has_many :links, FolderItem do
+      destination_attribute(:link_id)
     end
 
     has_many :items, FolderItem do
@@ -659,7 +664,7 @@ defmodule FolderItem do
   mongodb do
     repo(TestRepo)
     collection("folder_items")
-    references([:folder, :bookmark])
+    references([:folder, :bookmark, :link])
     on_delete(notes: :cascade, pins: :restrict)
   end
 
@@ -670,6 +675,7 @@ defmodule FolderItem do
   relationships do
     belongs_to(:folder, Folder, public?: true)
     belongs_to(:bookmark, Folder, public?: true)
+    belongs_to(:link, Folder, public?: true)
 
     has_many :notes, FolderNote do
       destination_attribute(:item_id)
@@ -748,14 +754,23 @@ defmodule Inventory do
   mongodb do
     repo(TestRepo)
     collection("inventory")
+    prefer_transaction?(false)
+    write_retry_seconds(1)
+    identity_collations(unique_item: %{"locale" => "en", "strength" => 2})
   end
 
   attributes do
     uuid_primary_key(:id)
+    attribute(:label, :string, public?: true)
+    attribute(:zone, :integer, public?: true)
     attribute(:revision, :integer, default: 1, allow_nil?: false)
     attribute(:tags, {:array, :string}, public?: true, default: [])
     attribute(:details, :map, public?: true, default: %{})
     attribute(:lines, {:array, :map}, public?: true, default: [])
+  end
+
+  identities do
+    identity(:unique_item, [:label, :zone])
   end
 
   actions do

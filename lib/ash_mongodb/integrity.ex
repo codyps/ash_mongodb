@@ -3,6 +3,14 @@ defmodule AshMongoDB.Integrity do
   alias Ash.Resource.Info
   alias AshMongoDB.{DataLayer, Document, Connection}
 
+  defp message(r, key, default),
+    do:
+      Keyword.get(
+        Spark.Dsl.Extension.get_opt(r, [:mongodb], :reference_messages, []),
+        key,
+        default
+      )
+
   defp refs(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :references, [])
   defp rules(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :on_delete, [])
   def enabled?(r, :destroy), do: rules(r) != []
@@ -39,7 +47,7 @@ defmodule AshMongoDB.Integrity do
 
           if back.destination == r and back.destination_attribute == rel.source_attribute and
                back.source_attribute == rel.destination_attribute and
-               action in [:restrict, :cascade],
+               action in [:restrict, :cascade, :nilify],
              do: back
         end)
 
@@ -63,7 +71,7 @@ defmodule AshMongoDB.Integrity do
               r,
               Ash.Error.Changes.InvalidAttribute.exception(
                 field: rel.source_attribute,
-                message: "referenced record does not exist"
+                message: message(r, name, "referenced record does not exist")
               )
             )
 
@@ -133,10 +141,26 @@ defmodule AshMongoDB.Integrity do
                 r,
                 Ash.Error.Changes.InvalidChanges.exception(
                   fields: [key],
-                  message: "record is still referenced"
+                  message: message(r, key, "record is still referenced")
                 )
               )
           end
+
+        :nilify ->
+          attr = Info.attribute(child, rel.destination_attribute)
+
+          unless attr.allow_nil? and !attr.primary_key?,
+            do: raise(ArgumentError, "nilify requires a nullable non-key attribute")
+
+          with {:error, e} <-
+                 Mongo.update_many(
+                   repo,
+                   coll,
+                   selector,
+                   %{"$set" => %{Document.field(child, attr.name) => nil}},
+                   opts
+                 ),
+               do: DataLayer.rollback(r, e)
 
         :cascade ->
           if rules(child) == [] do
@@ -152,7 +176,7 @@ defmodule AshMongoDB.Integrity do
           end
 
         _ ->
-          raise ArgumentError, "expected :restrict or :cascade"
+          raise ArgumentError, "expected :restrict, :nilify or :cascade"
       end
     end
 

@@ -86,4 +86,33 @@ defmodule RoadmapTest do
     assert [%{tags: ["first"]}] =
              Ash.bulk_update!(Inventory, :remove, %{}, strategy: :atomic, return_records?: true).records
   end
+
+  test "compound case folding preserves numeric components" do
+    :ok = AshMongoDB.Schema.ensure_indexes(Inventory)
+    row = Ash.create!(Inventory, %{label: "River", zone: 2})
+    Ash.create!(Inventory, %{label: "river", zone: 3})
+
+    found =
+      Ash.create!(Inventory, %{label: "RIVER", zone: 2, tags: ["ok"]},
+        upsert?: true,
+        upsert_identity: :unique_item,
+        upsert_fields: [:tags]
+      )
+
+    assert found.id == row.id
+    assert found.tags == ["ok"]
+    refute Ash.DataLayer.prefer_transaction?(Inventory)
+  end
+
+  test "nilification and reference messages" do
+    folder = Ash.create!(Folder, %{})
+    linked = Ash.create!(FolderItem, %{link_id: folder.id})
+    block = Ash.create!(FolderItem, %{bookmark_id: folder.id})
+    assert {:error, e} = Ash.destroy(folder)
+    assert Exception.message(e) =~ "remove the bookmarks first"
+    assert Ash.get!(FolderItem, linked.id).link_id == folder.id
+    Ash.destroy!(block)
+    Ash.destroy!(folder)
+    assert is_nil(Ash.get!(FolderItem, linked.id).link_id)
+  end
 end

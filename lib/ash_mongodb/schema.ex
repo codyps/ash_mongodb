@@ -63,10 +63,22 @@ defmodule AshMongoDB.Schema do
       %{"locale" => locale, "strength" => strength} = value
       when is_binary(locale) and strength in [1, 2] ->
         unless !Info.temporal?(r) and Info.multitenancy_strategy(r) != :attribute and
-                 is_nil(id.where) and length(id.keys) == 1 and
-                 Info.attribute(r, hd(id.keys)).type in [Ash.Type.String, Ash.Type.CiString] do
+                 is_nil(id.where) and id.keys != [] and
+                 Enum.all?(id.keys, fn key ->
+                   Info.attribute(r, key).type in [
+                     Ash.Type.String,
+                     Ash.Type.CiString,
+                     Ash.Type.Integer,
+                     Ash.Type.Boolean,
+                     AshMongoDB.ObjectId
+                   ]
+                 end) and
+                 Enum.any?(
+                   id.keys,
+                   &(Info.attribute(r, &1).type in [Ash.Type.String, Ash.Type.CiString])
+                 ) do
           raise ArgumentError,
-                "collated identities require one unconditional string key without temporal or attribute tenancy"
+                "collated identities require unconditional scalar keys including a string without temporal or attribute tenancy"
         end
 
         value
@@ -106,6 +118,27 @@ defmodule AshMongoDB.Schema do
   end
 
   defp scope(_, nil), do: []
+
+  defp scope(r, %Ash.Query.BooleanExpression{op: :or, left: l, right: h}) do
+    [
+      %{
+        "$or" =>
+          Enum.map([l, h], fn part ->
+            case scope(r, part) do
+              [v] -> v
+              all -> %{"$and" => all}
+            end
+          end)
+      }
+    ]
+  end
+
+  defp scope(r, %Ash.Filter{expression: e}), do: scope(r, e)
+
+  defp scope(r, %Ash.Query.BooleanExpression{op: :and, left: l, right: h}),
+    do: scope(r, l) ++ scope(r, h)
+
+  defp scope(r, %Ash.Query.Call{} = call), do: scope(r, Ash.Filter.parse!(r, call))
 
   defp scope(r, where) do
     r
