@@ -8,17 +8,28 @@ defmodule AshMongoDB.Schema do
   @history "__ash_migrations"
 
   @doc "Create unique indexes for attribute identities, plus optional driver index definitions."
-  def ensure_indexes(resource, extra \\ []) do
+  def ensure_indexes(resource, extra \\ [], options \\ []) do
     repo = DataLayer.repo(resource)
     indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ extra
 
     if indexes == [],
       do: :ok,
-      else: Mongo.create_indexes(repo, DataLayer.source(resource), indexes, Sandbox.options(repo))
+      else:
+        Mongo.create_indexes(
+          repo,
+          DataLayer.source(resource),
+          indexes,
+          AshMongoDB.Connection.options(resource, Map.new(options))
+        )
   end
 
   defp index(r, id) do
-    keys = Enum.map(id.keys, fn k -> {Document.field(r, k), 1} end)
+    attrs =
+      if Info.multitenancy_strategy(r) == :attribute && !id.all_tenants?,
+        do: Enum.uniq([Info.multitenancy_attribute(r) | id.keys]),
+        else: id.keys
+
+    keys = Enum.map(attrs, fn k -> {Document.field(r, k), 1} end)
     index = [name: to_string(id.name), key: keys, unique: true]
 
     guards =

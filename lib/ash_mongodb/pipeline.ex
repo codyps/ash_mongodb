@@ -6,7 +6,7 @@ defmodule AshMongoDB.Pipeline do
 
   def build(q) do
     r = q.resource
-    p = filter(r, q.filter) ++ sort(r, q.sort) ++ page(q)
+    p = filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
 
     entries =
       Enum.map(q.aggregates, &{:aggregates, &1, &1}) ++
@@ -17,6 +17,98 @@ defmodule AshMongoDB.Pipeline do
       key = fresh()
       {p ++ steps ++ [%{"$set" => %{key => value}}], [{key, kind, a} | extras]}
     end)
+  end
+
+  def read(q) do
+    {p, extras} = build(q)
+
+    fields =
+      if q.select,
+        do: q.select ++ Info.primary_key(q.resource),
+        else: Enum.map(Info.attributes(q.resource), & &1.name)
+
+    keys = Enum.map(fields, &Document.field(q.resource, &1)) ++ Enum.map(extras, &elem(&1, 0))
+    {p ++ [%{"$project" => Map.new(keys, &{&1, 1})}], extras}
+  end
+
+  def lateral(q, parents, [{source, _, _, rel} | rest]) do
+    r = source.resource
+    ids = Enum.map(parents, &Document.identity(r, &1))
+    {tail, extras} = read(q)
+
+    hops =
+      case rest do
+        [] ->
+          [{rel, nil}]
+
+        [{through, local, foreign, _}] when rel.type == :many_to_many ->
+          target = %{
+            destination: q.resource,
+            source_attribute: local,
+            destination_attribute: foreign,
+            filter: rel.filter
+          }
+
+          [{Info.relationship(r, rel.join_relationship), through.filter}, {target, nil}]
+
+        _ ->
+          links = [{source, nil, nil, rel} | rest]
+
+          Enum.zip_with(links, rest ++ [nil], fn {_, _, _, hop}, next ->
+            step = if next, do: elem(next, 0)
+            {Map.put(hop, :filter, nil), step}
+          end)
+      end
+
+    {st, k} = join(r, hops, tail)
+
+    p =
+      [%{"$match" => %{"_id" => %{"$in" => ids}}}] ++
+        st ++
+        [
+          %{"$unwind" => "$" <> k},
+          %{
+            "$replaceWith" => %{
+              "$mergeObjects" => [
+                "$" <> k,
+                %{
+                  "__ash_source" =>
+                    Map.new(Info.primary_key(r), fn name ->
+                      f = Document.field(r, name)
+                      {f, "$" <> f}
+                    end)
+                }
+              ]
+            }
+          }
+        ]
+
+    {r, p, extras}
+  end
+
+  defp distinct(%{distinct: d}) when d in [nil, []], do: []
+
+  defp distinct(q) do
+    order = if q.distinct_sort in [nil, []], do: q.sort, else: q.distinct_sort
+
+    {keys, steps} =
+      Enum.map_reduce(q.distinct, [], fn field, p ->
+        f =
+          case field do
+            {key, _} -> key
+            key -> key
+          end
+
+        {st, v} = field_expr(q.resource, f)
+        {nullable(v), p ++ st}
+      end)
+
+    steps ++
+      sort(q.resource, order) ++
+      [
+        %{"$group" => %{"_id" => keys, "row" => %{"$first" => "$$ROOT"}}},
+        %{"$replaceWith" => "$row"}
+      ]
   end
 
   defp fresh, do: "__ash_" <> Integer.to_string(System.unique_integer([:positive]))
@@ -43,12 +135,20 @@ defmodule AshMongoDB.Pipeline do
     {order, steps} =
       Enum.map_reduce(s, [], fn {f, d}, steps ->
         dir = if d in [:desc, :desc_nils_first, :desc_nils_last], do: -1, else: 1
-        {st, v} = field_expr(r, f)
-        key = fresh()
-        null_key = key <> "_nil"
-        null_dir = if d in [:asc, :asc_nils_last, :desc_nils_last], do: 1, else: -1
-        values = %{key => v, null_key => %{"$eq" => [nullable(v), nil]}}
-        {[{null_key, null_dir}, {key, dir}], steps ++ st ++ [%{"$set" => values}]}
+        attr = if is_atom(f), do: Info.attribute(r, f)
+
+        if attr && attr.type != Ash.Type.CiString &&
+             (!attr.allow_nil? || d in [:asc_nils_first, :desc_nils_last]) do
+          {[{Document.field(r, f), dir}], steps}
+        else
+          {st, v} = field_expr(r, f)
+          v = if attr && attr.type == Ash.Type.CiString, do: fold_case(v), else: v
+          key = fresh()
+          null_key = key <> "_nil"
+          null_dir = if d in [:asc, :asc_nils_last, :desc_nils_last], do: 1, else: -1
+          values = %{key => v, null_key => %{"$eq" => [nullable(v), nil]}}
+          {[{null_key, null_dir}, {key, dir}], steps ++ st ++ [%{"$set" => values}]}
+        end
       end)
 
     steps ++ [%{"$sort" => List.flatten(order)}]
@@ -62,10 +162,10 @@ defmodule AshMongoDB.Pipeline do
   # Keep scalar lookups indexable and data separate from Mongo operators.
   def filter(r, %{
         operator: :==,
-        left: %Ref{relationship_path: [], attribute: %Ash.Resource.Attribute{name: name}},
+        left: %Ref{relationship_path: [], attribute: %Ash.Resource.Attribute{name: name, type: t}},
         right: v
       })
-      when is_binary(v) or is_number(v) or is_boolean(v) do
+      when t != Ash.Type.CiString and (is_binary(v) or is_number(v) or is_boolean(v)) do
     [%{"$match" => %{Document.field(r, name) => %{"$eq" => v}}}]
   end
 
@@ -92,6 +192,8 @@ defmodule AshMongoDB.Pipeline do
     {[], "$$ash_parent." <> Document.field(parent, Ref.name(ref))}
   end
 
+  defp expr(_, %Ash.Query.Parent{} = parent), do: {[], ancestor(parent, 0)}
+
   defp expr(r, %Ref{relationship_path: [_ | _] = path, attribute: a}) do
     dest =
       Enum.reduce(path, r, fn name, source ->
@@ -113,9 +215,19 @@ defmodule AshMongoDB.Pipeline do
   defp expr(r, %Calculation{} = c),
     do: expr(r, hydrate(r, c.module.expression(c.opts, c.context)))
 
+  defp expr(r, %Exists{related?: false, resource: dest, expr: e}) do
+    {steps, k} = unrelated(r, dest, filter(dest, e) ++ [%{"$limit" => 1}])
+    {steps, %{"$gt" => [%{"$size" => "$" <> k}, 0]}}
+  end
+
   defp expr(r, %Aggregate{} = a) do
-    dest = Info.related(r, a.relationship_path)
-    {steps, key} = lookup(r, a.relationship_path, group(dest, a), a.join_filters || %{})
+    {steps, key} =
+      if a.related? do
+        dest = Info.related(r, a.relationship_path)
+        lookup(r, a.relationship_path, group(dest, a), a.join_filters || %{})
+      else
+        unrelated(r, a.resource, group(a.resource, a))
+      end
 
     {steps,
      %{"$ifNull" => [%{"$arrayElemAt" => ["$" <> key <> ".value", 0]}, literal(default(a))]}}
@@ -131,6 +243,24 @@ defmodule AshMongoDB.Pipeline do
   defp expr(r, %BooleanExpression{op: op, left: x, right: y}), do: operation(r, op, [x, y])
   defp expr(r, %Not{expression: e}), do: operation(r, :not, [e])
 
+  defp expr(
+         r,
+         %{
+           __operator__?: true,
+           operator: op,
+           left: %Ref{relationship_path: [_ | _] = path} = x,
+           right: y
+         } = e
+       )
+       when op in [:==, :!=, :>, :<, :>=, :<=, :in, :is_nil] do
+    if many_path?(r, path) do
+      inner = %{e | left: %{x | relationship_path: []}, right: relative(y, path)}
+      expr(r, %Exists{path: path, expr: inner})
+    else
+      operation(r, op, [x, y])
+    end
+  end
+
   defp expr(r, %{__operator__?: true, operator: op, left: x, right: y}),
     do: operation(r, op, [x, y])
 
@@ -142,12 +272,117 @@ defmodule AshMongoDB.Pipeline do
     {steps, %{"$ifNull" => [v, failure(e)]}}
   end
 
-  defp expr(r, %{__function__?: true, name: :type, arguments: [x | _]}), do: expr(r, x)
+  defp expr(r, %Ash.Query.Function.Fragment{arguments: parts}) do
+    op =
+      fragment_operator(parts) || raise ArgumentError, "expected a Mongo operator such as $abs(?)"
+
+    {args, steps} =
+      Enum.map_reduce(for({:expr, arg} <- parts, do: arg), [], fn arg, p ->
+        {st, v} = expr(r, arg)
+        {v, p ++ st}
+      end)
+
+    {steps, %{op => args}}
+  end
+
+  defp expr(r, %Ash.Query.Function.Type{arguments: [x, t | _]}) do
+    {st, v} = expr(r, x)
+    {st, cast(v, Ash.Type.get_type(t))}
+  end
+
+  defp expr(r, %{__function__?: true, name: op, arguments: [date, %Duration{} = duration]})
+       when op in [:date_add, :datetime_add] do
+    {steps, value} = expr(r, date)
+    {steps, AshMongoDB.Functions.shift(op, value, duration)}
+  end
+
+  defp expr(_, %{__function__?: true, name: op, arguments: [%Duration{} = duration]})
+       when op in [:ago, :from_now] do
+    offset = if op == :ago, do: Duration.negate(duration), else: duration
+    {[], AshMongoDB.Functions.shift(:datetime_add, "$$NOW", offset)}
+  end
+
   defp expr(r, %{__function__?: true, name: op, arguments: args}), do: operation(r, op, args)
-  defp expr(_, %MapSet{} = set), do: {[], literal(MapSet.to_list(set))}
+  defp expr(_, %Ash.CiString{} = v), do: {[], literal(Ash.CiString.value(v))}
+
+  defp expr(_, %MapSet{} = set),
+    do:
+      {[],
+       literal(
+         Enum.map(set, fn
+           %Ash.CiString{} = v -> Ash.CiString.value(v)
+           v -> v
+         end)
+       )}
+
   defp expr(_, %t{} = v) when t in [DateTime, Date, NaiveDateTime, Decimal], do: {[], literal(v)}
   defp expr(_, %t{}), do: raise(ArgumentError, "unsupported Mongo expression #{inspect(t)}")
   defp expr(_, v), do: {[], literal(v)}
+
+  defp ancestor(%Ash.Query.Parent{expr: e}, n), do: ancestor(e, n + 1)
+
+  defp ancestor(%Ref{resource: r, relationship_path: []} = ref, n) do
+    %{
+      "$getField" => %{
+        "field" => Document.field(r, Ref.name(ref)),
+        "input" => %{"$arrayElemAt" => ["$$ash_ancestors", n - 1]}
+      }
+    }
+  end
+
+  defp many_path?(_, []), do: false
+
+  defp many_path?(r, [name | rest]) do
+    rel = Info.relationship(r, name)
+    rel.cardinality == :many or many_path?(rel.destination, rest)
+  end
+
+  defp relative(e, path) do
+    Ash.Filter.map(e, fn
+      %Ref{relationship_path: ^path} = ref ->
+        %{ref | relationship_path: []}
+
+      %Ref{relationship_path: []} = ref when length(path) == 1 ->
+        {:halt, %Ash.Query.Parent{expr: ref}}
+
+      %Ref{} ->
+        raise ArgumentError, "use explicit exists() for cross-path comparisons"
+
+      x ->
+        x
+    end)
+  end
+
+  @casts %{
+    Ash.Type.Integer => "long",
+    Ash.Type.Float => "double",
+    Ash.Type.Decimal => "decimal",
+    Ash.Type.String => "string",
+    Ash.Type.CiString => "string",
+    Ash.Type.Date => "date",
+    Ash.Type.UtcDatetime => "date",
+    Ash.Type.UtcDatetimeUsec => "date"
+  }
+  defp cast(v, Ash.Type.Boolean) do
+    %{
+      "$switch" => %{
+        "branches" => [
+          %{"case" => %{"$in" => [v, ["false", "0", 0, false]]}, "then" => false},
+          %{"case" => %{"$in" => [v, ["true", "1", 1, true]]}, "then" => true}
+        ],
+        "default" => nil
+      }
+    }
+  end
+
+  defp cast(v, t) when is_map_key(@casts, t),
+    do: %{"$convert" => %{"input" => v, "to" => Map.fetch!(@casts, t)}}
+
+  defp cast(v, _), do: v
+  defp ci?(%Ref{attribute: %{type: Ash.Type.CiString}}), do: true
+  defp ci?(%Ash.CiString{}), do: true
+  defp ci?(_), do: false
+  defp fold_case(v), do: AshMongoDB.Functions.compile(:string_downcase, [v])
 
   defp tag(e), do: "ash_" <> Base.encode16(:crypto.hash(:sha256, :erlang.term_to_binary(e)))
   defp failure(e), do: %{"$toInt" => %{"$concat" => [tag(e), %{"$type" => "$_id"}]}}
@@ -198,6 +433,52 @@ defmodule AshMongoDB.Pipeline do
     :not => "$not",
     :if => "$cond"
   }
+  @supported Map.keys(@operators) ++
+               ~w(|| && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
+  defp fragment_operator([{:raw, "($" <> _} | _] = parts) do
+    template =
+      Enum.map_join(parts, fn
+        {:raw, s} -> s
+        {:expr, _} -> "?"
+      end)
+
+    case Regex.run(~r/^\((\$[a-zA-Z][a-zA-Z0-9]*)\(\?([ ]*,[ ]*\?)*\)\)$/, template) do
+      [_, op | _] -> op
+      _ -> nil
+    end
+  end
+
+  defp fragment_operator(_), do: nil
+
+  def supported?(%Ash.Query.Function.Fragment{arguments: parts}),
+    do: !is_nil(fragment_operator(parts))
+
+  def supported?(%{__function__?: true, name: op}), do: op in @supported
+  def supported?(%{__operator__?: true, operator: op}), do: op in @supported
+
+  def supported?(%t{})
+      when t in [
+             Ref,
+             Exists,
+             Aggregate,
+             Calculation,
+             Not,
+             BooleanExpression,
+             Ash.Query.Parent,
+             Ash.Filter,
+             Date,
+             DateTime,
+             NaiveDateTime,
+             Decimal,
+             Ash.CiString,
+             MapSet,
+             Duration
+           ],
+      do: true
+
+  def supported?(%_{}), do: false
+  def supported?(_), do: true
+
   defp operation(r, op, args) do
     {vs, p} =
       Enum.map_reduce(args, [], fn x, p ->
@@ -205,8 +486,50 @@ defmodule AshMongoDB.Pipeline do
         {v, p ++ s}
       end)
 
+    vs =
+      if Enum.any?(args, &ci?/1) do
+        case {op, vs} do
+          {:in, [x, ys]} ->
+            [fold_case(x), %{"$map" => %{"input" => ys, "in" => fold_case("$$this")}}]
+
+          {k, _}
+          when k in [
+                 :==,
+                 :!=,
+                 :>,
+                 :<,
+                 :>=,
+                 :<=,
+                 :contains,
+                 :string_position,
+                 :string_starts_with,
+                 :string_ends_with,
+                 :is_distinct_from,
+                 :is_not_distinct_from
+               ] ->
+            Enum.map(vs, &fold_case/1)
+
+          _ ->
+            vs
+        end
+      else
+        vs
+      end
+
     value =
       case {op, vs} do
+        {op, [x, y]} when op in [:and, :or] ->
+          decisive = op == :or
+          values = [nullable(x), nullable(y)]
+
+          %{
+            "$cond" => [
+              %{"$in" => [decisive, values]},
+              decisive,
+              %{"$cond" => [%{"$in" => [nil, values]}, nil, !decisive]}
+            ]
+          }
+
         {:||, [x, y]} ->
           %{"$cond" => [%{"$in" => [nullable(x), [nil, false]]}, y, x]}
 
@@ -223,7 +546,13 @@ defmodule AshMongoDB.Pipeline do
           %{"$eq" => [nullable(x), nil]}
 
         {:contains, [x, y]} ->
-          %{"$gte" => [%{"$indexOfCP" => [x, y]}, 0]}
+          %{
+            "$cond" => [
+              %{"$in" => [nil, [nullable(x), nullable(y)]]},
+              nil,
+              %{"$gte" => [%{"$indexOfCP" => [x, y]}, 0]}
+            ]
+          }
 
         {op, [x, y]} when op in [:>, :<, :>=, :<=, :==, :!=, :in] ->
           %{
@@ -248,9 +577,17 @@ defmodule AshMongoDB.Pipeline do
   end
 
   # Each hop flattens its children before the terminal aggregate runs.
+  defp unrelated(r, dest, tail) do
+    join(r, [{%{destination: dest, filter: nil, no_attributes?: true}, nil}], tail)
+  end
+
   defp lookup(r, path, tail), do: lookup(r, path, tail, %{})
 
   defp lookup(r, path, tail, filters) do
+    join(r, hops(r, path, filters), tail)
+  end
+
+  defp hops(r, path, filters) do
     {hops, _} =
       Enum.map_reduce(path, {r, []}, fn name, {source, prefix} ->
         rel = Info.relationship(source, name)
@@ -258,33 +595,53 @@ defmodule AshMongoDB.Pipeline do
         extra = Map.get(filters, prefix)
 
         hops =
-          if rel.type == :many_to_many do
-            target = %{
-              destination: rel.destination,
-              source_attribute: rel.destination_attribute_on_join_resource,
-              destination_attribute: rel.destination_attribute,
-              filter: rel.filter
-            }
+          cond do
+            is_list(Map.get(rel, :through)) ->
+              hops(source, rel.through, %{})
+              |> List.update_at(-1, fn {hop, _} -> {hop, extra} end)
 
-            [{Info.relationship(source, rel.join_relationship), nil}, {target, extra}]
-          else
-            [{rel, extra}]
+            rel.type == :many_to_many ->
+              target = %{
+                destination: rel.destination,
+                source_attribute: rel.destination_attribute_on_join_resource,
+                destination_attribute: rel.destination_attribute,
+                filter: rel.filter
+              }
+
+              [{Info.relationship(source, rel.join_relationship), nil}, {target, extra}]
+
+            true ->
+              [{rel, extra}]
           end
 
         {hops, {rel.destination, prefix}}
       end)
 
-    join(r, List.flatten(hops), tail)
+    List.flatten(hops)
   end
 
   defp join(r, [{rel, extra} | rest], tail) do
     dest = rel.destination
-    if DataLayer.repo(r) != DataLayer.repo(dest), do: raise(ArgumentError, "cross-topology join")
+    unless DataLayer.can?(r, {:join, dest}), do: raise(ArgumentError, "cross-topology join")
     {fields, prefix} = join_fields(r, rel)
+
+    prefix =
+      if Info.multitenancy_strategy(r) == :attribute do
+        local = Document.field(r, Info.multitenancy_attribute(r))
+        foreign = Document.field(dest, Info.multitenancy_attribute(dest))
+
+        [
+          %{"$match" => %{"$expr" => %{"$eq" => ["$" <> foreign, "$$ash_parent." <> local]}}}
+          | prefix
+        ]
+      else
+        prefix
+      end
 
     conditions =
       Enum.flat_map([Info.base_filter(dest), rel.filter, extra], fn
         nil -> []
+        %Ash.Query{} = q -> filter(dest, q.filter) ++ sort(dest, q.sort) ++ page(q)
         %Ash.Filter{} = f -> filter(dest, f)
         f -> filter(dest, Ash.Filter.parse!(dest, f, %{parent_stack: [r]}))
       end)
@@ -305,8 +662,17 @@ defmodule AshMongoDB.Pipeline do
       Map.merge(fields, %{
         "from" => DataLayer.source(dest),
         "as" => key,
-        "let" => %{"ash_parent" => "$$ROOT"},
-        "pipeline" => prefix ++ conditions ++ more ++ tail
+        "let" => %{"ash_parent" => "$$ROOT", "ash_ancestors" => ["$$ROOT"]},
+        "pipeline" =>
+          Enum.map(prefix ++ conditions ++ more ++ tail, fn
+            %{"$lookup" => _} = nested ->
+              put_in(nested, ["$lookup", "let", "ash_ancestors"], %{
+                "$concatArrays" => [["$$ROOT"], "$$ash_ancestors"]
+              })
+
+            stage ->
+              stage
+          end)
       })
 
     {[%{"$lookup" => stage}], key}
@@ -349,10 +715,21 @@ defmodule AshMongoDB.Pipeline do
 
     op =
       case a.kind do
-        :exists -> %{"$first" => true}
-        :count -> %{"$sum" => 1}
-        :list -> %{"$push" => v}
-        kind -> %{("$" <> to_string(kind)) => v}
+        :custom ->
+          {mod, opts} = a.implementation
+          mod.accumulator(r, opts)
+
+        :exists ->
+          %{"$first" => true}
+
+        :count ->
+          %{"$sum" => 1}
+
+        :list ->
+          %{"$push" => v}
+
+        kind ->
+          %{("$" <> to_string(kind)) => v}
       end
 
     p ++ st ++ skip_nil ++ distinct ++ [%{"$group" => %{"_id" => nil, "value" => op}}]

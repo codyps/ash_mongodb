@@ -72,13 +72,19 @@ Supply all primary key values through Ash. A single key maps to MongoDB `_id`. C
 
 ## Queries and writes
 
-* Relationship `exists()` compiles to `$lookup` pipelines, including nested and many-to-many relationships within a topology. Use explicit `exists(posts, likes > 5)` for to-many predicates. To-one paths also support direct references such as `author.score < likes`. Index foreign join keys.
+See [integration examples](test/parity_test.exs) for the following features.
+
+* `Ash.Query.select` projects fields while preserving primary keys. Use `distinct_sort` to pick a representative for each `distinct` group before the final sort. Relationship loads can apply offsets and limits per parent, including through and many-to-many paths. Declare a unique identity on the pair of join keys for many-to-many pagination.
+* Use `exists(Post, likes == parent(score))` for an unrelated resource, or `Ash.Query.aggregate(:matches, :count, Post, query: [filter: expr(likes == parent(score))])` to count matches. Implement `AshMongoDB.CustomAggregate.accumulator/2` to supply a trusted MongoDB `$group` accumulator.
+
+* Relationship `exists()` compiles to `$lookup` pipelines, including nested and many-to-many relationships within a topology. Direct to-many comparisons are supported. Use `exists(posts, likes > 5 and published)` when several predicates must match the same post. To-one paths also support direct references such as `author.score < likes`. Index foreign join keys.
 * Aggregate `join_filter` predicates apply at the specified hop. For example, use `join_filter [:posts], expr(likes > parent(score))` to compare each post against its author. An Ash manual relationship can implement `AshMongoDB.ManualRelationship` and return an equivalent Ash expression from `mongo_filter/1`. See `HighPosts` in [test/resources.exs](test/resources.exs). Ash uses `load/3` to load the records and MongoDB uses the expression for joins.
 * Count, sum, min, max, average, first, list and exists use aggregation pipelines. Expression calculations can be loaded, filtered and sorted. Offset and keyset paging use Ash's page API. Use a keyset-only action when you want cursor paging from the first page.
 * Single and bulk upserts support primary keys, attribute identities, partial identities and nullable keys. Provision matching unique indexes before accepting writes.
 * Bulk create uses transactional `insert_many` per Ash batch. Insert expressions supplied with `atomic_set` are evaluated by Ash against the same candidate before insertion. Use `Ash.transaction/2` for an explicit outer transaction. Keep all transactional work in the same process and topology.
-* Query updates and deletes support `strategy: :atomic`. Record inputs support `:atomic_batches` with a streamable read action. Atomicity is per transaction or batch. Updates targeting a single scalar primary key use `findAndModify`. Mongo evaluates updates against stored values with a pipeline `$set`. Multi-record actions use `update_many` or `delete_many`. Returning rows and complex filters can require selecting IDs inside the transaction. Bound those batches to fit MongoDB command size and transaction lifetime limits.
-* Multi-record transaction conflicts are returned to the caller. The adapter disables automatic transaction replay to avoid duplicating application side effects.
+* Query updates and deletes support `strategy: :atomic`. Record inputs support `:atomic_batches` with a streamable read action. Atomicity is per transaction or batch. Updates targeting a single scalar primary key use `findAndModify`. Mongo evaluates updates against stored values with a pipeline `$set`. Multi-record actions use `update_many` or `delete_many`. Returning rows and complex filters can require selecting IDs inside the transaction. The adapter retains those IDs in memory and chunks mutations into groups of 1,000. Bound the overall batch to fit BSON and transaction lifetime limits.
+* Use `Ash.update_many!([{a, %{score: 7}}, {b.id, %{score: 9}}], Author, :update, strategy: :atomic, return_records?: true)` for different changes per record. The driver sends grouped updates inside a transaction.
+* Transaction conflicts propagate by default. Set `write_retry_seconds` to a positive value to allow driver retries for adapter-owned writes. The adapter disables replay of application transaction callbacks.
 
 ## Conditional and atomic upserts
 
@@ -98,7 +104,23 @@ create :add do
 end
 ```
 
-A failed condition returns a stale-record error by default. Pass `return_skipped_upsert?: true` to get the existing record. Bulk creates omit skipped rows. Simple upserts use `findAndModify`. Conditional upserts, partial identities and expression updates use a transaction to distinguish inserts, updates and skipped conflicts.
+A failed condition returns a stale-record error by default. Pass `return_skipped_upsert?: true` to get the existing record. Bulk creates omit skipped rows by default. Request both `return_skipped_upsert?: true` and `return_records?: true` to include them. Simple bulk upserts with distinct scalar keys can share a driver command. Repeated keys and complex conditions use sequential handling. Simple upserts use `findAndModify`. Conditional upserts, partial identities and expression updates use a transaction to distinguish inserts, updates and skipped conflicts.
+
+## Tenants, repositories and timeouts
+
+```elixir
+config :ash_mongodb,
+  repos: %{ArchiveRepo => SecondaryRepo},
+  tenant_prefix: "myapp_dev",
+  timeout: 5000,
+  write_retry_seconds: 0
+```
+
+The optional `repos` map resolves a resource's configured name to a supervised topology. Keep joined resources on the same topology and tenancy strategy. A transaction cannot switch topologies.
+
+With Ash `:context` multitenancy, a tenant is required. Each database name combines the prefix (default `ash`), an underscore and the unpadded URL-safe Base64 SHA-256 hash of the normalized tenant's Erlang external term. Choose a stable, distinct prefix per application and environment using 1–18 ASCII letters, digits or underscores. Use `AshMongoDB.Connection.database(resource, normalized_tenant)` to inspect the name. Provision indexes for each tenant with `AshMongoDB.Schema.ensure_indexes(TenantItem, [], tenant: "alpha")`. With `:attribute` tenancy, rows share a collection and tenant-scoped identity indexes include the tenant attribute.
+
+The adapter supports Ash's async engine. Set a driver timeout in milliseconds globally, on an action, or with `Ash.Query.set_context(%{data_layer: %{timeout: 5000}})` in a query pipeline. Finite transaction deadlines are checked at driver operations and before commit. They cannot interrupt arbitrary application code.
 
 ## Indexes and data migrations
 
@@ -122,7 +144,7 @@ end)
 
 ## ExUnit sandbox
 
-Enable `config :ash_mongodb, sandbox: true` in the test environment and supervise `{AshMongoDB.Sandbox, repo: MyApp.Mongo}` after the driver. The sandbox currently manages one topology. Check out once per test.
+Enable `config :ash_mongodb, sandbox: true` in the test environment and supervise `{AshMongoDB.Sandbox, repo: MyApp.Mongo}` after the driver. For multiple topologies, supervise `{AshMongoDB.Sandbox, repos: [MyApp.Mongo, SecondaryRepo]}`. Check out once per test.
 
 ```elixir
 use ExUnit.Case, async: true
@@ -133,7 +155,9 @@ setup do
 end
 ```
 
-Each checkout gets a fresh database. Set up indexes and fixtures after checkout. Tasks inherit access through Elixir's caller chain. For independent workers, call `AshMongoDB.Sandbox.allow(self(), worker_pid)` before their first query. Finish workers before the owner exits. For raw driver commands pass `AshMongoDB.Sandbox.options(MyApp.Mongo)` as the driver options. Unowned adapter access raises in sandbox mode.
+Each checkout gets a fresh database per topology and context tenant. Set up indexes and fixtures after checkout. Tasks inherit access through Elixir's caller chain. For independent workers, call `AshMongoDB.Sandbox.allow(self(), worker_pid)` before their first query. Finish workers before the owner exits. For raw driver commands pass `AshMongoDB.Sandbox.options(MyApp.Mongo)` as the driver options. For tenant-aware raw commands use `AshMongoDB.Connection.options(resource, %{tenant: tenant})`. Unowned adapter access raises in sandbox mode.
+
+In synchronous tests with a single checkout, `AshMongoDB.Sandbox.share()` gives all processes access. For a process-local rollback scope, `AshMongoDB.Sandbox.rollback(Author, fn -> ... end)` returns the callback result and aborts the transaction. Run it outside any existing transaction.
 
 The sandbox monitors the owner and drops its database on exit. Call `checkin/0` in the owner process for synchronous cleanup. Transactions can commit normally inside a test. An abrupt VM shutdown may leave test databases behind.
 
@@ -141,4 +165,14 @@ The sandbox monitors the owner and drops its database on exit. Call `checkin/0` 
 
 In addition to arithmetic, comparisons and boolean logic, the compiler supports array membership, intersection and indexing, map paths, string search and splitting, nil-aware comparisons and date arithmetic. See [the extended integration tests](test/extended_test.exs) for examples. MongoDB dates retain millisecond precision. The tests cover UTC and naive timestamps, dates, decimals, arrays, maps, UUIDs and scalar attributes.
 
-Unsupported functions can raise. Type wrappers rely on Ash input casting. A manual relationship needs an explicit database predicate for query use. Parent references support direct attributes on the immediate parent. Atomic updates use scalar expressions on the current document. A tagged conversion error aborts a failing atomic validation and lets the adapter recover the Ash exception from the original expression. Unrecognized errors propagate from the driver. MongoDB must preserve the tag in its error message for this translation to work.
+Standalone calculations can use a collectionless aggregation. Supported `type` expressions such as `type(amount, :string)` use database conversions. Case-insensitive matching uses MongoDB lowercasing with ASCII semantics. This does not configure collation or case-insensitive unique indexes. Trusted expression fragments can use a single operator and placeholders, for example `fragment("$abs(?)", score)`. Keep operator templates in application code.
+
+Unsupported functions and casts can raise. A manual relationship needs an explicit database predicate for query use. Use `parent(parent(score))` to access a grandparent attribute in nested lookups. Atomic updates use scalar expressions on the current document. A tagged conversion error aborts a failing atomic validation and lets the adapter recover the Ash exception from the original expression. Unrecognized errors propagate from the driver. MongoDB must preserve the tag in its error message for this translation to work.
+
+## License
+
+Copyright © 2026 ash_mongodb contributors
+
+Licensed under the Open Software License version 3.0
+
+See [LICENSE](LICENSE) (SPDX identifier `OSL-3.0`).

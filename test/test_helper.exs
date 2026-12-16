@@ -10,5 +10,12 @@ Logger.configure(level: :warning)
     url: System.get_env("MONGODB_URL", "mongodb://127.0.0.1:27019/ash_test?replicaSet=rs0")
   )
 
-{:ok, _} = AshMongoDB.Sandbox.start_link(repo: TestRepo)
+{:ok, _} =
+  Mongo.start_link(
+    name: SecondaryRepo,
+    url: System.get_env("MONGODB_URL", "mongodb://127.0.0.1:27019/ash_test?replicaSet=rs0")
+  )
+
+Application.put_env(:ash_mongodb, :repos, %{ArchiveRepo => SecondaryRepo})
+{:ok, _} = AshMongoDB.Sandbox.start_link(repos: [TestRepo, SecondaryRepo])
 Code.require_file("resources.exs", __DIR__)

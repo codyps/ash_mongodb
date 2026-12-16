@@ -6,6 +6,9 @@ defmodule TestDomain do
     resource(Post)
     resource(Follow)
     resource(Entry)
+    resource(TenantItem)
+    resource(ScopedItem)
+    resource(ArchivedAuthor)
   end
 end
 
@@ -25,6 +28,11 @@ defmodule HighPosts do
        {a.id, posts}
      end)}
   end
+end
+
+defmodule SumField do
+  @behaviour AshMongoDB.CustomAggregate
+  def accumulator(r, opts), do: %{"$sum" => "$" <> AshMongoDB.Document.field(r, opts[:field])}
 end
 
 defmodule Author do
@@ -79,6 +87,14 @@ defmodule Author do
   relationships do
     has_many(:posts, Post)
 
+    has_many :links, Follow do
+      destination_attribute(:from_id)
+    end
+
+    has_many :linked_authors, Author do
+      through([:links, :target])
+    end
+
     has_many :high_posts, Post do
       manual(HighPosts)
     end
@@ -92,6 +108,7 @@ defmodule Author do
 
   aggregates do
     count(:post_count, :posts)
+    custom(:custom_total, :posts, :integer, implementation: {SumField, field: :likes})
     count(:friends, :following)
 
     count :high_count, :posts do
@@ -119,6 +136,7 @@ defmodule Author do
 
   calculations do
     calculate(:double, :integer, expr(score * 2))
+    calculate(:magnitude, :integer, expr(fragment("$abs(?)", score)))
     calculate(:label, :string, expr(string_downcase(name) <> "!"))
     calculate(:fallback, :integer, expr(score || 42))
   end
@@ -165,6 +183,17 @@ defmodule Follow do
     attribute(:to_id, :uuid, public?: true)
   end
 
+  relationships do
+    belongs_to :target, Author do
+      source_attribute(:to_id)
+      define_attribute?(false)
+    end
+  end
+
+  identities do
+    identity(:edge, [:from_id, :to_id])
+  end
+
   actions do
     default_accept(:*)
     defaults([:read, :create])
@@ -191,6 +220,7 @@ defmodule Entry do
     attribute(:data, :map, public?: true)
     attribute(:active, :boolean, public?: true, default: true)
     attribute(:external, :string, public?: true)
+    attribute(:handle, :ci_string, public?: true)
   end
 
   actions do
@@ -219,9 +249,14 @@ defmodule Entry do
     calculate(:last_tag, :string, expr(at(tags, -1)))
     calculate(:summary, :string, expr(string_join(tags, "|")))
     calculate(:next_day, :date, expr(date_add(posted, 1, :day)))
+    calculate(:next_month, :date, expr(date_add(posted, ^Duration.new!(month: 1))))
+    calculate(:rounded, :decimal, expr(round(price, 1)))
     calculate(:country, :string, expr(get_path(data, [:origin, :country])))
     calculate(:remainder, :integer, expr(rem(amount, 3)))
     calculate(:position, :integer, expr(string_position(account, "b")))
+    calculate(:amount_string, :string, expr(type(amount, :string)))
+    calculate(:twice, :integer, expr(type(account, :integer) * 2))
+    calculate(:nullable, :boolean, expr(contains(external, "abc") or amount > 3))
     calculate(:parts, {:array, :string}, expr(string_split(account, "-", trim?: true)))
     calculate(:chars, :integer, expr(string_length(string_trim(account))))
     calculate(:missing_tags, :integer, expr(count_nils(tags)))
@@ -237,5 +272,81 @@ defmodule Entry do
   identities do
     identity(:active_number, [:number], where: expr(active == true))
     identity(:external_id, [:external], nils_distinct?: true)
+  end
+end
+
+defmodule TenantItem do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("items")
+  end
+
+  multitenancy do
+    strategy(:context)
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:name, :string, public?: true, allow_nil?: false)
+    attribute(:value, :integer, public?: true, default: 0)
+  end
+
+  identities do
+    identity(:unique_name, [:name])
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :update, :destroy])
+  end
+end
+
+defmodule ScopedItem do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("scoped")
+  end
+
+  multitenancy do
+    strategy(:attribute)
+    attribute(:org)
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:org, :string, allow_nil?: false)
+    attribute(:name, :string, public?: true)
+  end
+
+  identities do
+    identity(:unique_name, [:name])
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :update, :destroy])
+  end
+end
+
+defmodule ArchivedAuthor do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(ArchiveRepo)
+    collection("authors")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:name, :string, public?: true)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create])
   end
 end

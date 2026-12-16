@@ -13,31 +13,74 @@ defmodule AshMongoDB.Sandbox do
       raise ArgumentError, "Enable config :ash_mongodb, sandbox: true before starting the sandbox"
     end
 
-    {:ok, %{repo: Keyword.fetch!(opts, :repo), owners: %{}, clients: %{}}}
+    {:ok,
+     %{
+       repos: List.wrap(opts[:repos] || Keyword.fetch!(opts, :repo)),
+       owners: %{},
+       clients: %{},
+       shared: nil
+     }}
   end
 
   def checkout, do: GenServer.call(__MODULE__, {:checkout, self()})
+  @doc "Allow all processes to use the sole checkout. Only for synchronous tests."
+  def share, do: GenServer.call(__MODULE__, {:share, self()})
+
+  @doc "Run a process-local Ash transaction and always roll it back. Returns the callback result."
+  def rollback(resource, fun) do
+    unless Application.get_env(:ash_mongodb, :sandbox, false) do
+      raise ArgumentError, "rollback requires the MongoDB test sandbox"
+    end
+
+    options(AshMongoDB.Connection.repo(resource))
+    ref = make_ref()
+
+    if Ash.DataLayer.in_transaction?(resource),
+      do: raise(ArgumentError, "sandbox rollback requires its own transaction")
+
+    case AshMongoDB.DataLayer.transaction(
+           resource,
+           fn ->
+             AshMongoDB.DataLayer.rollback(resource, {ref, fun.()})
+           end,
+           :infinity,
+           %{}
+         ) do
+      {:error, {^ref, result}} -> result
+      {:error, error} -> raise Ash.Error.to_error_class(error)
+    end
+  end
+
   def checkin, do: GenServer.call(__MODULE__, {:checkin, self()}, :infinity)
   def allow(owner, client), do: GenServer.call(__MODULE__, {:allow, owner, client})
 
-  def options(repo) do
+  def options(repo, database \\ nil) do
     if Application.get_env(:ash_mongodb, :sandbox, false) do
-      case GenServer.call(__MODULE__, {:lookup, repo, [self() | Process.get(:"$callers", [])]}) do
+      case GenServer.call(
+             __MODULE__,
+             {:lookup, repo, database, [self() | Process.get(:"$callers", [])]}
+           ) do
         nil -> raise "No Mongo sandbox checkout for this process and repo"
         db -> [database: db]
       end
     else
-      []
+      if database, do: [database: database], else: []
     end
   end
 
   def handle_call({:checkout, pid}, _, s) do
-    if s.owners[pid] || s.clients[pid] do
+    if s.shared || s.owners[pid] || s.clients[pid] do
       {:reply, {:error, :already_owned}, s}
     else
       db = "ash_test_" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
-      {:reply, :ok, put_in(s.owners[pid], {db, Process.monitor(pid)})}
+      {:reply, :ok, put_in(s.owners[pid], {db, Process.monitor(pid), MapSet.new()})}
     end
+  end
+
+  def handle_call({:share, pid}, _, s) do
+    if s.owners[pid] && map_size(s.owners) == 1,
+      do: {:reply, :ok, %{s | shared: pid}},
+      else: {:reply, {:error, :exclusive_checkout_required}, s}
   end
 
   def handle_call({:allow, owner, pid}, _, s) do
@@ -48,19 +91,29 @@ defmodule AshMongoDB.Sandbox do
     end
   end
 
-  def handle_call({:lookup, repo, pids}, _, %{repo: repo} = s) do
-    db =
+  def handle_call({:lookup, repo, database, pids}, _, s) do
+    owner =
       Enum.find_value(pids, fn pid ->
-        case s.owners[s.clients[pid] || pid] do
-          {db, _} -> db
-          nil -> nil
-        end
+        candidate = s.clients[pid] || pid
+        if s.owners[candidate], do: candidate
       end)
 
-    {:reply, db, s}
-  end
+    owner = owner || s.shared
 
-  def handle_call({:lookup, _, _}, _, s), do: {:reply, nil, s}
+    if owner && repo in s.repos do
+      {base, ref, used} = s.owners[owner]
+
+      suffix =
+        :crypto.hash(:sha256, :erlang.term_to_binary({repo, database}))
+        |> binary_part(0, 12)
+        |> Base.encode16(case: :lower)
+
+      db = base <> "_" <> suffix
+      {:reply, db, put_in(s.owners[owner], {base, ref, MapSet.put(used, {repo, db})})}
+    else
+      {:reply, nil, s}
+    end
+  end
 
   def handle_call({:checkin, pid}, _, s) do
     {result, s} = release(pid, s)
@@ -77,11 +130,28 @@ defmodule AshMongoDB.Sandbox do
       {nil, _} ->
         {{:error, :not_owner}, s}
 
-      {{db, ref}, owners} ->
+      {{_, ref, used}, owners} ->
         Process.demonitor(ref, [:flush])
-        result = Mongo.drop_database(s.repo, db)
-        if result != :ok, do: Logger.error("Could not drop sandbox database #{db}")
-        {result, %{s | owners: owners, clients: Map.reject(s.clients, fn {_, o} -> o == pid end)}}
+
+        result =
+          Enum.reduce(used, :ok, fn {repo, db}, acc ->
+            case Mongo.drop_database(repo, db) do
+              :ok ->
+                acc
+
+              error ->
+                Logger.error("Could not drop sandbox database #{db}")
+                error
+            end
+          end)
+
+        {result,
+         %{
+           s
+           | shared: if(s.shared == pid, do: nil, else: s.shared),
+             owners: owners,
+             clients: Map.reject(s.clients, fn {_, o} -> o == pid end)
+         }}
     end
   end
 end

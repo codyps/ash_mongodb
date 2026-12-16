@@ -29,6 +29,12 @@ defmodule AshMongoDB.Document do
     end
   end
 
+  def primary_key(r, doc) do
+    Map.new(Info.primary_key(r), fn name ->
+      {name, cast(Info.attribute(r, name), doc[field(r, name)])}
+    end)
+  end
+
   def dump(r, attrs) do
     Map.new(attrs, fn {k, v} ->
       a = Info.attribute(r, k)

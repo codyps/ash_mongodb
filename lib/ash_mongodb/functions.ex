@@ -1,6 +1,27 @@
 defmodule AshMongoDB.Functions do
   @moduledoc false
 
+  def shift(op, date, duration) do
+    {micros, _} = duration.microsecond
+
+    parts = [
+      month: duration.year * 12 + duration.month,
+      day: duration.week * 7 + duration.day,
+      hour: duration.hour,
+      minute: duration.minute,
+      second: duration.second,
+      millisecond: div(micros, 1000)
+    ]
+
+    dt =
+      Enum.reduce(parts, date, fn
+        {_, 0}, value -> value
+        {unit, count}, value -> compile(:datetime_add, [value, count, to_string(unit)])
+      end)
+
+    if op == :date_add, do: compile(:start_of_day, [dt]), else: dt
+  end
+
   def compile(:now, []), do: "$$NOW"
   def compile(:today, []), do: compile(:start_of_day, ["$$NOW"])
 
@@ -42,6 +63,24 @@ defmodule AshMongoDB.Functions do
 
   defp reject(list, value),
     do: %{"$filter" => %{"input" => list, "cond" => %{"$ne" => ["$$this", value]}}}
+
+  defp strict(:round, [x]), do: strict(:round, [x, 0])
+
+  defp strict(:round, [x, precision]) do
+    # Ash rounds ties away from zero. Mongo's $round uses ties-to-even.
+    scale = %{"$pow" => [10, precision]}
+    magnitude = %{"$multiply" => [%{"$abs" => x}, scale]}
+    rounded = %{"$floor" => %{"$add" => [magnitude, Decimal.new("0.5")]}}
+    signed = %{"$cond" => [%{"$lt" => [x, 0]}, %{"$multiply" => [-1, rounded]}, rounded]}
+
+    %{
+      "$cond" => [
+        %{"$in" => [%{"$type" => x}, ["int", "long"]]},
+        x,
+        %{"$convert" => %{"input" => %{"$divide" => [signed, scale]}, "to" => %{"$type" => x}}}
+      ]
+    }
+  end
 
   defp strict(:-, [x]), do: %{"$multiply" => [-1, x]}
   defp strict(:rem, args), do: %{"$mod" => args}
