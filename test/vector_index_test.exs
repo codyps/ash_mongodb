@@ -16,26 +16,47 @@ defmodule VectorIndexTest do
       name: "emb",
       type: "vectorSearch",
       definition: %{
-        fields: [%{type: "vector", path: "embedding", numDimensions: 2, similarity: "cosine"}]
+        fields: [
+          %{type: "vector", path: "embedding", numDimensions: 2, similarity: "cosine"},
+          %{type: "filter", path: "amount"}
+        ]
       }
     }
 
     assert {:ok, _} =
-             Mongo.command(
-               TestRepo,
-               [createSearchIndexes: "measurements", indexes: [index]],
-               Sandbox.options(TestRepo)
-             )
+             AshMongoDB.SearchIndex.create(Measurement, "emb", :vectorSearch, index.definition)
 
     q = Native.vector(Measurement, :embedding, "emb", [1.0, 0.0], 2, 20)
     assert [1, 2] == await_index(q, 90)
+    assert {:ok, indexes} = AshMongoDB.SearchIndex.list(Measurement)
+    assert Enum.any?(indexes, &(&1["name"] == "emb"))
+    pre = Native.vector(Measurement, :embedding, "emb", [1.0, 0.0], 1, 20, filter: [amount: 2])
+    assert [%{amount: 2, calculations: %{search_score: score}}] = Ash.read!(pre)
+    assert score > 0
     assert [%{amount: 2}] = q |> Ash.Query.filter(amount > 1) |> Ash.read!()
+  end
+
+  @tag :vector_index
+  @tag timeout: 120_000
+  test "Atlas text queries return search relevance" do
+    :ok = Sandbox.checkout()
+    for title <- ["river", "river crossing", "lake"], do: Ash.create!(Place, %{title: title})
+
+    assert {:ok, _} =
+             AshMongoDB.SearchIndex.create(Place, "titles", :search, %{mappings: %{dynamic: true}})
+
+    q = Native.atlas(Place, :title, "titles", "river")
+    assert [nil, nil] == await_index(q, 90)
+    rows = Ash.read!(q)
+    assert Enum.sort(Enum.map(rows, & &1.title)) == ["river", "river crossing"]
+    assert Enum.all?(rows, &(&1.calculations.search_score > 0))
+    assert {:ok, _} = AshMongoDB.SearchIndex.drop(Place, "titles")
   end
 
   defp await_index(q, attempts) do
     case Ash.read(q) do
       {:ok, [_, _] = rows} ->
-        Enum.map(rows, & &1.amount)
+        Enum.map(rows, &Map.get(&1, :amount))
 
       _ when attempts > 0 ->
         Process.sleep(1000)

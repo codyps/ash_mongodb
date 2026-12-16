@@ -94,6 +94,7 @@ defmodule AshMongoDB.DataLayer do
       domain: domain,
       lock: nil,
       search: nil,
+      window: nil,
       read_options: [],
       lock_context: nil,
       combinations: [],
@@ -148,6 +149,7 @@ defmodule AshMongoDB.DataLayer do
            as_of: get_in(ctx, [:private, :as_of]),
            read_options:
              Connection.read_options(get_in(ctx, [:data_layer, :mongo_read_options]) || []),
+           window: get_in(ctx, [:data_layer, :mongo_window]),
            search: get_in(ctx, [:data_layer, :mongo_search]),
            lock_context: get_in(ctx, [:data_layer, :mongo_lock]),
            aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),

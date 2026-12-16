@@ -9,11 +9,17 @@ defmodule AshMongoDB.Pipeline do
   defp build_at(q) do
     r = q.resource
 
+    window =
+      case q.window do
+        nil -> []
+        {spec, _, _} -> [%{"$setWindowFields" => spec}]
+      end
+
     p =
       AshMongoDB.Native.stages(q) ++
         combinations(q) ++
         AshMongoDB.Temporal.scope(r, q.as_of) ++
-        filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
+        filter(r, q.filter) ++ distinct(q) ++ window ++ sort(r, q.sort) ++ page(q)
 
     entries =
       aggregate_entries(r, q.aggregates) ++
@@ -226,6 +232,30 @@ defmodule AshMongoDB.Pipeline do
         ]
       else
         extras
+      end
+
+    extras =
+      if is_map(q.search) and
+           (Map.has_key?(q.search, "$vectorSearch") or Map.has_key?(q.search, "$search")) do
+        [
+          {"__ash_score", :calculations,
+           %{name: :search_score, load: nil, type: Ash.Type.Float, constraints: []}}
+          | extras
+        ]
+      else
+        extras
+      end
+
+    extras =
+      case q.window do
+        nil ->
+          extras
+
+        {_, name, type} ->
+          [
+            {"__ash_window", :calculations, %{name: name, load: nil, type: type, constraints: []}}
+            | extras
+          ]
       end
 
     fields =

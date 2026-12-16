@@ -91,4 +91,37 @@ defmodule NativeTest do
       Native.watch_records!(AuditItem, actor: actor, authorize?: false)
     end
   end
+
+  test "windows use filtered input before paging" do
+    for i <- 1..5, do: Ash.create!(FastItem, %{id: i, value: i})
+
+    q =
+      FastItem
+      |> Ash.Query.filter(id > 1)
+      |> Native.window(:running, :sum, :id, field: :value)
+      |> Ash.Query.sort(:id)
+      |> Ash.Query.offset(1)
+      |> Ash.Query.limit(2)
+
+    assert [5, 9] == Enum.map(Ash.read!(q), & &1.calculations.running)
+
+    assert [1, 2, 3, 4, 5] ==
+             Native.window(FastItem, :position, :rank, {:value, :desc})
+             |> Ash.Query.sort(value: :desc)
+             |> Ash.read!()
+             |> Enum.map(& &1.calculations.position)
+  end
+
+  test "Atlas search and vector score projection" do
+    assert {:ok,
+            [%{"$search" => _}, %{"$set" => %{"__ash_score" => %{"$meta" => "searchScore"}}} | _]} =
+             AshMongoDB.pipeline(Native.atlas(Place, :title, "titles", "river"))
+
+    assert {:ok, [%{"$vectorSearch" => %{"filter" => %{"amount" => 3}}} | _]} =
+             AshMongoDB.pipeline(
+               Native.vector(Measurement, :embedding, "emb", [1.0, 0.0], 2, 50,
+                 filter: [amount: 3]
+               )
+             )
+  end
 end

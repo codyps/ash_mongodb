@@ -39,8 +39,72 @@ defmodule AshMongoDB.Native do
     stage(q, %{"$geoNear" => geo})
   end
 
+  @doc "Indexed Atlas text search. Requires a compatible Atlas Search index."
+  def atlas(query, field, index, text) when is_binary(text) and is_binary(index) do
+    q = Ash.Query.new(query)
+
+    stage(q, %{
+      "$search" => %{
+        "index" => index,
+        "text" => %{"path" => Document.field(q.resource, field), "query" => text}
+      }
+    })
+  end
+
+  @doc "Compute rank, dense rank, row number, running sum or running average over filtered rows."
+  def window(query, name, kind, order, opts \\ []) when is_atom(name) do
+    opts = Keyword.validate!(opts, [:partition_by, :field])
+    q = Ash.Query.new(query)
+    r = q.resource
+
+    if get_in(q.context, [:data_layer, :mongo_window]),
+      do: raise(ArgumentError, "one window per query")
+
+    {order, dir} =
+      case order do
+        {field, :desc} -> {field, -1}
+        {field, :asc} -> {field, 1}
+        field when is_atom(field) -> {field, 1}
+      end
+
+    sort = %{Document.field(r, order) => dir}
+
+    {acc, type} =
+      case kind do
+        :rank ->
+          {%{"$rank" => %{}}, Ash.Type.Integer}
+
+        :dense_rank ->
+          {%{"$denseRank" => %{}}, Ash.Type.Integer}
+
+        :row_number ->
+          {%{"$documentNumber" => %{}}, Ash.Type.Integer}
+
+        op when op in [:sum, :avg] ->
+          field = Keyword.fetch!(opts, :field)
+          type = Info.attribute(r, field).type
+
+          unless type in [Ash.Type.Integer, Ash.Type.Float],
+            do: raise(ArgumentError, "expected numeric window field")
+
+          {%{
+             ("$" <> to_string(op)) => "$" <> Document.field(r, field),
+             "window" => %{"documents" => ["unbounded", "current"]}
+           }, if(op == :avg, do: Ash.Type.Float, else: type)}
+      end
+
+    spec = %{"sortBy" => sort, "output" => %{"__ash_window" => acc}}
+
+    spec =
+      if partition = opts[:partition_by],
+        do: Map.put(spec, "partitionBy", "$" <> Document.field(r, partition)),
+        else: spec
+
+    Ash.Query.set_context(q, %{data_layer: %{mongo_window: {spec, name, type}}})
+  end
+
   @doc "Use an existing MongoDB vector search index. Requires a server supporting $vectorSearch."
-  def vector(query, field, index, vector, limit, candidates)
+  def vector(query, field, index, vector, limit, candidates, opts \\ [])
       when is_binary(index) and is_list(vector) and is_integer(limit) and limit > 0 and
              is_integer(candidates) and candidates >= limit do
     q = Ash.Query.new(query)
@@ -53,14 +117,24 @@ defmodule AshMongoDB.Native do
            "expected numeric vector and a single-tenant, non-temporal collection"
          )
 
+    opts = Keyword.validate!(opts, [:filter])
+    prefilter = Document.dump(q.resource, opts[:filter] || [])
+
+    unless Enum.all?(prefilter, fn {_, v} ->
+             is_number(v) or is_boolean(v) or is_binary(v) or is_struct(v, BSON.ObjectId)
+           end),
+           do: raise(ArgumentError, "vector filters require scalar equalities")
+
+    spec = %{
+      "index" => index,
+      "path" => Document.field(q.resource, field),
+      "queryVector" => vector,
+      "numCandidates" => candidates,
+      "limit" => limit
+    }
+
     stage(q, %{
-      "$vectorSearch" => %{
-        "index" => index,
-        "path" => Document.field(q.resource, field),
-        "queryVector" => vector,
-        "numCandidates" => candidates,
-        "limit" => limit
-      }
+      "$vectorSearch" => if(prefilter == %{}, do: spec, else: Map.put(spec, "filter", prefilter))
     })
   end
 
@@ -82,8 +156,16 @@ defmodule AshMongoDB.Native do
     do: [stage]
 
   def stages(%{search: %{"$geoNear" => _} = stage}) when map_size(stage) == 1, do: [stage]
-  def stages(%{search: %{"$vectorSearch" => _} = stage}) when map_size(stage) == 1, do: [stage]
+
+  def stages(%{search: %{"$vectorSearch" => _} = stage}) when map_size(stage) == 1,
+    do: score(stage, "vectorSearchScore")
+
+  def stages(%{search: %{"$search" => _} = stage}) when map_size(stage) == 1,
+    do: score(stage, "searchScore")
+
   def stages(_), do: raise(ArgumentError, "invalid search stage")
+
+  defp score(stage, meta), do: [stage, %{"$set" => %{"__ash_score" => %{"$meta" => meta}}}]
 
   @doc "Stream documents lazily with a bounded driver cursor. Does not run Ash authorization or loads."
   def raw_stream!(query, opts \\ []) do

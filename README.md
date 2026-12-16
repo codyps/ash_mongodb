@@ -448,3 +448,16 @@ Use `reference_messages(bookmarks: "remove bookmarks first")` on a parent or the
 * `Storage.claim(Job, 30_000, filter: %{"state" => "pending"})` returns `{:ok, lease}` or `:empty`. Renew with `Storage.renew(Job, lease.token, 30_000)` and release with `Storage.release(Job, lease.token)`. The token controls the lease only. Use idempotent workers and guard business writes separately against expired claims. Reserve the field `__ash_lease` for this API.
 
 Storage helpers are for trusted backend code. They bypass Ash actions and policies. Use a dedicated non-temporal collection and pass `tenant: tenant` for context tenancy.
+
+## Search indexes and windows
+
+Use `AshMongoDB.SearchIndex.create(Place, "titles", :search, %{mappings: %{dynamic: true}})` in a deployment step outside transactions. Manage definitions with `list/1`, `update/3` and `drop/2`. Builds are asynchronous. Wait for readiness before routing traffic. [Live Atlas tests](test/vector_index_test.exs) show both index kinds.
+
+```elixir
+alias AshMongoDB.Native
+Native.atlas(Place, :title, "titles", "river") |> Ash.read!()
+Native.vector(Measurement, :embedding, "emb", [1.0, 0.0], 5, 50, filter: [amount: 2]) |> Ash.read!()
+Native.window(Item, :running, :sum, :id, field: :amount, partition_by: :group_id) |> Ash.read!()
+```
+
+Atlas results expose `record.calculations.search_score`. Vector prefilters use scalar equalities on fields configured as filters in the index. Outer Ash filters still apply. A window runs over filtered, distinct rows before final ordering and pagination. Use `:rank`, `:dense_rank`, `:row_number`, `:sum` or `:avg`. Specify final ordering separately. Select fields in trusted application code and only expose derived values the caller may see.
