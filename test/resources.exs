@@ -5,6 +5,25 @@ defmodule TestDomain do
     resource(Author)
     resource(Post)
     resource(Follow)
+    resource(Entry)
+  end
+end
+
+defmodule HighPosts do
+  use Ash.Resource.ManualRelationship
+  @behaviour AshMongoDB.ManualRelationship
+  require Ash.Query
+  import Ash.Expr
+  def mongo_filter(_), do: expr(author_id == parent(id) and likes > parent(score))
+
+  def load(authors, _, context) do
+    {:ok,
+     Map.new(authors, fn a ->
+       posts =
+         context.query |> Ash.Query.filter(author_id == ^a.id and likes > ^a.score) |> Ash.read!()
+
+       {a.id, posts}
+     end)}
   end
 end
 
@@ -60,6 +79,10 @@ defmodule Author do
   relationships do
     has_many(:posts, Post)
 
+    has_many :high_posts, Post do
+      manual(HighPosts)
+    end
+
     many_to_many :following, Author do
       through(Follow)
       source_attribute_on_join_resource(:from_id)
@@ -70,6 +93,16 @@ defmodule Author do
   aggregates do
     count(:post_count, :posts)
     count(:friends, :following)
+
+    count :high_count, :posts do
+      join_filter([:posts], expr(likes > parent(score)))
+    end
+
+    count :friend_posts, [:following, :posts] do
+      join_filter([:following], expr(score > 2))
+      join_filter([:following, :posts], expr(likes > 4))
+    end
+
     sum(:total, :posts, :likes)
     exists(:has_posts, :posts)
 
@@ -135,5 +168,74 @@ defmodule Follow do
   actions do
     default_accept(:*)
     defaults([:read, :create])
+  end
+end
+
+defmodule Entry do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("entries")
+  end
+
+  attributes do
+    attribute(:account, :string, primary_key?: true, allow_nil?: false, public?: true)
+    attribute(:number, :integer, primary_key?: true, allow_nil?: false, public?: true)
+    attribute(:amount, :integer, public?: true, default: 0)
+    attribute(:tags, {:array, :string}, public?: true, default: [])
+    attribute(:posted, :date, public?: true)
+    attribute(:created, :utc_datetime, public?: true)
+    attribute(:scheduled, :naive_datetime, public?: true)
+    attribute(:price, :decimal, public?: true)
+    attribute(:data, :map, public?: true)
+    attribute(:active, :boolean, public?: true, default: true)
+    attribute(:external, :string, public?: true)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
+
+    create :derived do
+      change(atomic_set(:amount, expr(number * 10)))
+    end
+
+    create :add do
+      upsert?(true)
+      upsert_fields([:amount])
+      change(atomic_update(:amount, expr(amount + upsert_conflict(:amount))))
+    end
+
+    create :highest do
+      upsert?(true)
+      upsert_fields([:amount])
+      upsert_condition(expr(amount < upsert_conflict(:amount)))
+    end
+  end
+
+  calculations do
+    calculate(:tag_count, :integer, expr(length(tags)))
+    calculate(:last_tag, :string, expr(at(tags, -1)))
+    calculate(:summary, :string, expr(string_join(tags, "|")))
+    calculate(:next_day, :date, expr(date_add(posted, 1, :day)))
+    calculate(:country, :string, expr(get_path(data, [:origin, :country])))
+    calculate(:remainder, :integer, expr(rem(amount, 3)))
+    calculate(:position, :integer, expr(string_position(account, "b")))
+    calculate(:parts, {:array, :string}, expr(string_split(account, "-", trim?: true)))
+    calculate(:chars, :integer, expr(string_length(string_trim(account))))
+    calculate(:missing_tags, :integer, expr(count_nils(tags)))
+    calculate(:negative, :integer, expr(-amount))
+    calculate(:tomorrow, :date, expr(date_add(today(), 1, :day)))
+    calculate(:midnight, :utc_datetime, expr(start_of_day(now())))
+    calculate(:same, :boolean, expr(is_not_distinct_from(external, account)))
+    calculate(:different, :boolean, expr(is_distinct_from(external, account)))
+    calculate(:later, :utc_datetime_usec, expr(from_now(1, :day)))
+    calculate(:earlier, :utc_datetime_usec, expr(ago(1, :day)))
+  end
+
+  identities do
+    identity(:active_number, [:number], where: expr(active == true))
+    identity(:external_id, [:external], nils_distinct?: true)
   end
 end

@@ -74,6 +74,8 @@ defmodule AshMongoDB.Pipeline do
     steps ++ [%{"$match" => %{"$expr" => value}}]
   end
 
+  def expression(r, e), do: expr(r, e)
+
   def scalar(r, e) do
     case expr(r, e) do
       {[], v} -> v
@@ -85,15 +87,35 @@ defmodule AshMongoDB.Pipeline do
   defp literal(v), do: %{"$literal" => v}
   defp expr(r, %Ash.Filter{expression: e}), do: expr(r, e)
   defp expr(r, %Ref{relationship_path: [], attribute: a}), do: field_expr(r, a)
+
+  defp expr(_, %Ash.Query.Parent{expr: %Ref{resource: parent, relationship_path: []} = ref}) do
+    {[], "$$ash_parent." <> Document.field(parent, Ref.name(ref))}
+  end
+
+  defp expr(r, %Ref{relationship_path: [_ | _] = path, attribute: a}) do
+    dest =
+      Enum.reduce(path, r, fn name, source ->
+        rel = Info.relationship(source, name)
+
+        if rel.cardinality != :one,
+          do: raise(ArgumentError, "use exists() for to-many relationship filters")
+
+        rel.destination
+      end)
+
+    {st, v} = field_expr(dest, a)
+    {steps, key} = lookup(r, path, st ++ [%{"$project" => %{"value" => v}}, %{"$limit" => 1}])
+    {steps, nullable(%{"$arrayElemAt" => ["$" <> key <> ".value", 0]})}
+  end
+
   defp expr(r, %Ash.Resource.Attribute{name: n}), do: field_expr(r, n)
 
   defp expr(r, %Calculation{} = c),
     do: expr(r, hydrate(r, c.module.expression(c.opts, c.context)))
 
   defp expr(r, %Aggregate{} = a) do
-    ensure_supported(a)
     dest = Info.related(r, a.relationship_path)
-    {steps, key} = lookup(r, a.relationship_path, group(dest, a))
+    {steps, key} = lookup(r, a.relationship_path, group(dest, a), a.join_filters || %{})
 
     {steps,
      %{"$ifNull" => [%{"$arrayElemAt" => ["$" <> key <> ".value", 0]}, literal(default(a))]}}
@@ -112,10 +134,12 @@ defmodule AshMongoDB.Pipeline do
   defp expr(r, %{__operator__?: true, operator: op, left: x, right: y}),
     do: operation(r, op, [x, y])
 
-  # A document-dependent conversion fails only when Mongo evaluates the error branch.
-  defp expr(_, %{__function__?: true, name: :error, arguments: [exception, _]}) do
-    {[],
-     %{"$toInt" => %{"$concat" => ["Ash error #{inspect(exception)} ", %{"$type" => "$_id"}]}}}
+  # Keep exception details local. Mongo only sees an opaque expression tag.
+  defp expr(_, %Ash.Query.Function.Error{} = e), do: {[], failure(e)}
+
+  defp expr(r, %Ash.Query.Function.RequiredError{arguments: [x, _]} = e) do
+    {steps, v} = expr(r, x)
+    {steps, %{"$ifNull" => [v, failure(e)]}}
   end
 
   defp expr(r, %{__function__?: true, name: :type, arguments: [x | _]}), do: expr(r, x)
@@ -124,6 +148,37 @@ defmodule AshMongoDB.Pipeline do
   defp expr(_, %t{} = v) when t in [DateTime, Date, NaiveDateTime, Decimal], do: {[], literal(v)}
   defp expr(_, %t{}), do: raise(ArgumentError, "unsupported Mongo expression #{inspect(t)}")
   defp expr(_, v), do: {[], literal(v)}
+
+  defp tag(e), do: "ash_" <> Base.encode16(:crypto.hash(:sha256, :erlang.term_to_binary(e)))
+  defp failure(e), do: %{"$toInt" => %{"$concat" => [tag(e), %{"$type" => "$_id"}]}}
+
+  def translate_error({:error, err} = result, atomics) when is_exception(err) do
+    msg = Exception.message(err)
+
+    expr =
+      Enum.find_value(atomics, fn {_, expr} ->
+        Ash.Filter.find(expr, fn
+          %mod{} = e when mod in [Ash.Query.Function.Error, Ash.Query.Function.RequiredError] ->
+            String.contains?(msg, tag(e))
+
+          _ ->
+            false
+        end)
+      end)
+
+    case expr do
+      %Ash.Query.Function.Error{} ->
+        Ash.Query.Function.Error.evaluate(expr)
+
+      %Ash.Query.Function.RequiredError{arguments: [_, attr]} ->
+        Ash.Query.Function.RequiredError.evaluate(%{expr | arguments: [nil, attr]})
+
+      _ ->
+        result
+    end
+  end
+
+  def translate_error(result, _), do: result
 
   @operators %{
     :+ => "$add",
@@ -141,10 +196,7 @@ defmodule AshMongoDB.Pipeline do
     :and => "$and",
     :or => "$or",
     :not => "$not",
-    :if => "$cond",
-    :string_downcase => "$toLower",
-    :string_upcase => "$toUpper",
-    :string_length => "$strLenCP"
+    :if => "$cond"
   }
   defp operation(r, op, args) do
     {vs, p} =
@@ -182,46 +234,59 @@ defmodule AshMongoDB.Pipeline do
             ]
           }
 
+        {:-, [_]} ->
+          AshMongoDB.Functions.compile(op, vs)
+
         _ ->
-          %{Map.fetch!(@operators, op) => vs}
+          case Map.fetch(@operators, op) do
+            {:ok, mongo} -> %{mongo => vs}
+            :error -> AshMongoDB.Functions.compile(op, vs)
+          end
       end
 
     {p, value}
   end
 
   # Each hop flattens its children before the terminal aggregate runs.
-  defp lookup(r, [name | rest], tail) do
-    rel = if is_atom(name), do: Info.relationship(r, name), else: name
+  defp lookup(r, path, tail), do: lookup(r, path, tail, %{})
 
-    if rel.type == :many_to_many do
-      target = %{
-        type: :belongs_to,
-        destination: rel.destination,
-        source_attribute: rel.destination_attribute_on_join_resource,
-        destination_attribute: rel.destination_attribute,
-        filter: rel.filter
-      }
+  defp lookup(r, path, tail, filters) do
+    {hops, _} =
+      Enum.map_reduce(path, {r, []}, fn name, {source, prefix} ->
+        rel = Info.relationship(source, name)
+        prefix = prefix ++ [name]
+        extra = Map.get(filters, prefix)
 
-      lookup(r, [rel.join_relationship, target | rest], tail)
-    else
-      join(r, rel, rest, tail)
-    end
+        hops =
+          if rel.type == :many_to_many do
+            target = %{
+              destination: rel.destination,
+              source_attribute: rel.destination_attribute_on_join_resource,
+              destination_attribute: rel.destination_attribute,
+              filter: rel.filter
+            }
+
+            [{Info.relationship(source, rel.join_relationship), nil}, {target, extra}]
+          else
+            [{rel, extra}]
+          end
+
+        {hops, {rel.destination, prefix}}
+      end)
+
+    join(r, List.flatten(hops), tail)
   end
 
-  defp join(r, rel, rest, tail) do
+  defp join(r, [{rel, extra} | rest], tail) do
     dest = rel.destination
-
-    if Map.get(rel, :manual) || Map.get(rel, :no_attributes?) ||
-         DataLayer.repo(r) != DataLayer.repo(dest),
-       do: raise(ArgumentError, "unsupported Mongo relationship to #{inspect(dest)}")
-
-    local = Document.field(r, rel.source_attribute)
-    foreign = Document.field(dest, rel.destination_attribute)
+    if DataLayer.repo(r) != DataLayer.repo(dest), do: raise(ArgumentError, "cross-topology join")
+    {fields, prefix} = join_fields(r, rel)
 
     conditions =
-      Enum.flat_map([Info.base_filter(dest), rel.filter], fn
+      Enum.flat_map([Info.base_filter(dest), rel.filter, extra], fn
         nil -> []
-        f -> filter(dest, hydrate(dest, f))
+        %Ash.Filter{} = f -> filter(dest, f)
+        f -> filter(dest, Ash.Filter.parse!(dest, f, %{parent_stack: [r]}))
       end)
 
     more =
@@ -230,28 +295,39 @@ defmodule AshMongoDB.Pipeline do
           []
 
         _ ->
-          {st, k} = lookup(dest, rest, [])
+          {st, k} = join(dest, rest, [])
           st ++ [%{"$unwind" => "$" <> k}, %{"$replaceWith" => "$" <> k}]
       end
 
     key = fresh()
 
-    stage = %{
-      "$lookup" => %{
+    stage =
+      Map.merge(fields, %{
         "from" => DataLayer.source(dest),
-        "localField" => local,
-        "foreignField" => foreign,
         "as" => key,
-        "pipeline" => [%{"$match" => %{foreign => %{"$ne" => nil}}}] ++ conditions ++ more ++ tail
-      }
-    }
+        "let" => %{"ash_parent" => "$$ROOT"},
+        "pipeline" => prefix ++ conditions ++ more ++ tail
+      })
 
-    {[stage], key}
+    {[%{"$lookup" => stage}], key}
   end
 
-  defp ensure_supported(a) do
-    if a.join_filters not in [nil, %{}],
-      do: raise(ArgumentError, "aggregate join filters are unsupported")
+  defp join_fields(r, %{manual: {mod, opts}} = rel) do
+    unless Code.ensure_loaded?(mod) and function_exported?(mod, :mongo_filter, 1),
+      do: raise(ArgumentError, "#{inspect(mod)} must implement mongo_filter/1 for database joins")
+
+    f = Ash.Filter.parse!(rel.destination, mod.mongo_filter(opts), %{parent_stack: [r]})
+    {%{}, filter(rel.destination, f)}
+  end
+
+  defp join_fields(_, %{no_attributes?: true}), do: {%{}, []}
+
+  defp join_fields(r, rel) do
+    local = Document.field(r, rel.source_attribute)
+    foreign = Document.field(rel.destination, rel.destination_attribute)
+
+    {%{"localField" => local, "foreignField" => foreign},
+     [%{"$match" => %{foreign => %{"$ne" => nil}}}]}
   end
 
   def default(a) do
@@ -264,7 +340,6 @@ defmodule AshMongoDB.Pipeline do
   end
 
   def group(r, a) do
-    ensure_supported(a)
     q = a.query || %{}
     p = filter(r, Map.get(q, :filter)) ++ sort(r, Map.get(q, :sort))
     {st, v} = if a.field, do: field_expr(r, a.field), else: {[], 1}

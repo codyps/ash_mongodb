@@ -4,7 +4,29 @@ defmodule AshMongoDB.Document do
 
   def field(r, name) do
     a = Info.attribute(r, name) || raise ArgumentError, "unknown attribute #{inspect(name)}"
-    if a.primary_key?, do: "_id", else: to_string(a.source || a.name)
+
+    if a.primary_key? and Info.primary_key(r) == [a.name],
+      do: "_id",
+      else: to_string(a.source || a.name)
+  end
+
+  # Keep composite fields individually addressable. A fixed key order also
+  # gives Mongo's unique _id index the same identity as Ash.
+  def identity(r, record) do
+    keys = Info.primary_key(r)
+
+    if keys == [] or Enum.any?(keys, &is_nil(Map.fetch!(record, &1))),
+      do: raise(ArgumentError, "all primary key values must be provided")
+
+    case keys do
+      [name] ->
+        encode(Info.attribute(r, name), Map.fetch!(record, name))
+
+      _ ->
+        Enum.with_index(keys, fn name, i ->
+          {"k#{i}", encode(Info.attribute(r, name), Map.fetch!(record, name))}
+        end)
+    end
   end
 
   def dump(r, attrs) do
@@ -23,6 +45,12 @@ defmodule AshMongoDB.Document do
   end
 
   def cast(_, nil), do: nil
+  def cast(%{type: Ash.Type.Date}, %DateTime{} = d), do: DateTime.to_date(d)
+
+  def cast(%{type: Ash.Type.NaiveDatetime}, %DateTime{} = d),
+    do: NaiveDateTime.truncate(DateTime.to_naive(d), :second)
+
+  def cast(%{type: Ash.Type.UtcDatetime}, %DateTime{} = d), do: DateTime.truncate(d, :second)
   def cast(%{type: t}, v) when t in [Ash.Type.UUID, Ash.Type.UUIDv7], do: v
 
   def cast(a, v) do
