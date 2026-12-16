@@ -156,7 +156,7 @@ Previous values are disabled by default. Add `previous_values([:score])` inside 
 
 These results describe the last data-layer write on the returned record. Fresh reads have no write result. If Ash skips an action's data-layer call entirely, the input may retain its prior result. Acknowledgement does not guarantee a later outer transaction commit.
 
-Literal updates reconstruct the result from MongoDB's pre-image. Returning a computed single-record update requires a read of its target fields. Outside transactions the write checks those fields and retries a missed guard up to 32 times. Returning multi-record updates keeps before and after documents in the transaction, so bound batch sizes for large documents.
+Literal updates reconstruct the result from MongoDB's pre-image. Returning a computed single-record update requires a read of its target fields. Outside transactions the write checks those fields and retries a missed guard up to 128 times with a randomized backoff after the first retry. Returning multi-record updates keeps before and after documents in the transaction, so bound batch sizes for large documents.
 
 ## Did the upsert change anything?
 

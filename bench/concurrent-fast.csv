@@ -1,0 +1,10 @@
+operation,adapter,clients,acknowledged,errors,missing_increments,effective_ops_per_second,p50_us,p95_us,p99_us,beam_growth_bytes
+get,MongoDB,4,800,0,0,2524,1557,2071,2372,657544
+get,Postgres,4,800,0,0,24459,152,212,337,13522616
+get,ETS,4,800,0,0,3020,1282,1416,2058,2306720
+increment,MongoDB,4,800,0,0,684,5723,8079,9348,983176
+increment,Postgres,4,800,0,0,3686,981,1479,1769,11103280
+increment,ETS,4,800,0,0,2703,1409,1674,2190,6532232
+contended,MongoDB,4,800,0,0,744,4945,8033,8603,1569240
+contended,Postgres,4,800,0,0,1817,2030,3620,5049,11200064
+contended,ETS,4,800,0,4,2572,1479,1821,2437,6516520

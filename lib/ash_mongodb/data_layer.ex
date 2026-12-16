@@ -956,7 +956,7 @@ defmodule AshMongoDB.DataLayer do
   end
 
   # Literal assignments can reconstruct the post-image from a single findAndModify.
-  @guard_retries 32
+  @guard_retries 128
   defp update_returning(r, c, match) do
     if WriteResult.track_updates?(r) do
       tracked_update(r, c, match)
@@ -1035,6 +1035,10 @@ defmodule AshMongoDB.DataLayer do
 
             left > 0 ->
               Operation.retry(r, :guard, @guard_retries - left + 2, 0)
+
+              if left < @guard_retries,
+                do: Process.sleep(:rand.uniform(min(10, @guard_retries - left)))
+
               update_expression(r, c, match, keys, left - 1)
 
             true ->

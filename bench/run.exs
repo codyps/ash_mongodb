@@ -1,6 +1,8 @@
 Logger.configure(level: :warning)
 Application.put_env(:ash, :validate_domain_config_inclusion?, false)
 Application.put_env(:ash, :default_string_length_count, :codepoints)
+Application.put_env(:ash_mongodb_bench, :private_ets, is_nil(System.get_env("CLIENTS")))
+Application.put_env(:ash_mongodb_bench, :track, System.get_env("TRACK_UPDATES", "1") != "0")
 table = "ash_bench_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 Application.put_env(:ash_mongodb_bench, :table, table)
 
@@ -58,6 +60,7 @@ defmodule Bench.MongoDB do
   mongodb do
     collection(Application.compile_env!(:ash_mongodb_bench, :table))
     repo(Bench.Mongo)
+    track_updates?(Application.compile_env!(:ash_mongodb_bench, :track))
   end
 end
 
@@ -74,7 +77,7 @@ defmodule Bench.ETS do
   use Bench.Model, layer: Ash.DataLayer.Ets
 
   ets do
-    private?(true)
+    private?(Application.compile_env!(:ash_mongodb_bench, :private_ets))
   end
 end
 
@@ -94,6 +97,106 @@ defmodule Bench do
       ^n = Ash.count!(r)
     end
 
+    if clients = System.get_env("CLIENTS") do
+      clients = String.to_integer(clients)
+      true = clients in 1..min(n, 100)
+
+      for workload <- [:get, :increment, :contended], r <- @resources do
+        concurrent(r, workload, clients, samples)
+      end
+    else
+      serial(n, samples)
+    end
+  end
+
+  defp concurrent(r, op, clients, n) do
+    inputs = for i <- 1..clients, do: Ash.get!(r, if(op == :contended, do: 1, else: i))
+    targets = Enum.uniq_by(inputs, & &1.id)
+    before = Enum.sum(Enum.map(targets, & &1.score))
+    owner = self()
+
+    workers =
+      for row <- inputs do
+        Task.async(fn ->
+          call =
+            case op do
+              :get -> fn -> Ash.get(r, row.id) end
+              _ -> fn -> Ash.update(row, %{}, action: :bump) end
+            end
+
+          send(owner, :ready)
+
+          receive do
+            :start -> :ok
+          end
+
+          for _ <- 1..n do
+            {us, result} = :timer.tc(call)
+
+            case result do
+              {:ok, %{id: id, score: score}}
+              when id == row.id and (op != :get or score == row.score) ->
+                us
+
+              {:error, _} when op == :contended ->
+                nil
+            end
+          end
+        end)
+      end
+
+    for _ <- workers do
+      receive do
+        :ready -> :ok
+      end
+    end
+
+    baseline = :erlang.memory(:total)
+    monitor = Task.async(fn -> peak(baseline) end)
+
+    {elapsed, groups} =
+      :timer.tc(fn ->
+        Enum.each(workers, &send(&1.pid, :start))
+        Task.await_many(workers, :infinity)
+      end)
+
+    send(monitor.pid, :stop)
+    growth = Task.await(monitor) - baseline
+    times = groups |> List.flatten() |> Enum.reject(&is_nil/1) |> Enum.sort()
+    count = length(times)
+    actual = Enum.sum(for row <- targets, do: Ash.get!(r, row.id).score) - before
+    delta = if op == :get, do: 0, else: count
+
+    if actual != delta and !(r == Bench.ETS and op == :contended and actual in 0..delta),
+      do: raise("stored increment mismatch #{actual} vs #{delta}")
+
+    percentiles = for p <- [0.5, 0.95, 0.99], do: Enum.at(times, ceil(count * p) - 1)
+
+    IO.puts(
+      Enum.join(
+        [
+          op,
+          List.last(Module.split(r)),
+          clients,
+          count,
+          n * clients - count,
+          delta - actual,
+          round((count - (delta - actual)) * 1_000_000 / elapsed)
+        ] ++ percentiles ++ [growth],
+        ","
+      )
+    )
+  end
+
+  defp peak(bytes) do
+    receive do
+      :stop -> max(bytes, :erlang.memory(:total))
+    after
+      10 -> peak(max(bytes, :erlang.memory(:total)))
+    end
+  end
+
+  defp serial(n, samples) do
     measure("get", samples, fn r, _ -> Ash.get!(r, 500) end, fn %{score: 500}, _ -> :ok end)
     expected = Enum.take_every(3..n, 10) |> Enum.reverse() |> Enum.take(25)
 
@@ -255,7 +358,13 @@ try do
   :ok = Mongo.create_indexes(Bench.Mongo, table, [[name: "bucket_id", key: [bucket: 1, _id: 1]]])
 
   try do
-    IO.puts("operation,adapter,samples,p50_us,p95_us,ops_per_second")
+    if System.get_env("CLIENTS") do
+      IO.puts(
+        "operation,adapter,clients,acknowledged,errors,missing_increments,effective_ops_per_second,p50_us,p95_us,p99_us,beam_growth_bytes"
+      )
+    else
+      IO.puts("operation,adapter,samples,p50_us,p95_us,ops_per_second")
+    end
 
     Bench.run(
       String.to_integer(System.get_env("ROWS", "1000")),

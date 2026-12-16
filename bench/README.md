@@ -42,3 +42,9 @@ The table uses one run per size on adapter commit `cf86d24`, 200 measured sample
 ### Variation
 
 The [earlier runs](baseline/) cover five workloads. The original CSVs used the adapter at `928b248`. The `instrumented-` files used `fba8e99`. At 10,000 rows the median lookup changed from 882 to 1,343 µs for MongoDB, from 342 to 505 µs for PostgreSQL, and from 12,193 to 28,569 µs for ETS. Host load varied between runs. Use comparisons within a run and repeat on your deployment hardware before drawing conclusions about a code change.
+
+## Concurrent workloads
+
+Set `CLIENTS=4 ROWS=1000 SAMPLES=200` to run four workers, 200 calls per worker, on a shared ETS table and the same database configurations as above. Each worker reads or increments its own key, then all workers increment the same key. The runner checks persisted totals after every workload and reports missing increments separately from errors. Effective throughput counts stored increments or successful reads per second of elapsed wall time. Percentiles describe successful calls, including acknowledgements that failed to persist on ETS. The BEAM memory column is approximate peak VM growth sampled every 10 ms, excluding database servers. Workers start together without discarded warmups. Adapter order is fixed, so repeat runs before comparing small differences.
+
+In [the tracked run](concurrent.csv), 800 contended increments produced 800 stored changes on MongoDB and PostgreSQL. Shared Ash ETS acknowledged 800 and stored 793. With [TRACK_UPDATES=0](concurrent-fast.csv), the corresponding totals were 800, 800 and 796. Only MongoDB changes configuration. The two runs measured 294 and 744 effective MongoDB increments per second respectively. The [serial rerun](returning-10000.csv) includes the optimized returning writes and guard backoff on the same local hardware, with 10,000 starting rows. Timings are observations from individual runs.
