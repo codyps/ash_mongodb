@@ -94,6 +94,12 @@ For a total on a combined query use a countable read with `page: [limit: 25, cou
 
 For trusted diagnostics, pass an Ash query to `AshMongoDB.pipeline(query)` or `AshMongoDB.explain(query, :execution_stats)`. The default explain mode is `:query_planner`. These helpers compile the supplied query directly and skip action preparation, policy checks and automatic attribute tenant filtering. Execution statistics run the underlying read. Avoid exposing plans or pipeline literals to end users.
 
+### Errors and instrumentation
+
+MongoDB duplicate key errors (11000) map to Ash validation errors. A primary key or named identity supplies the field names. Identities can customize `field_names` and `message`. Other indexes produce a general invalid change. The error message omits conflicting values.
+
+Subscribe to `[:ash_mongodb, :operation, :stop]` with `:telemetry.attach/4`. The duration is in native time units. Metadata includes `:resource`, `:operation` and `:status` (`:ok` or `:error`). The span also emits `:start` and `:exception` events. Bulk operations can contain nested spans. Avoid summing their durations.
+
 ## Conditional and atomic upserts
 
 A field reference reads the persisted value. `upsert_conflict(:amount)` reads the incoming value. These examples are separate create actions on the `Entry` resource in the tests.

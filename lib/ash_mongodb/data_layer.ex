@@ -1,7 +1,7 @@
 defmodule AshMongoDB.DataLayer do
   @moduledoc "Ash data layer for resources stored in a MongoDB replica set."
   @behaviour Ash.DataLayer
-  alias AshMongoDB.{Pipeline, Document, Connection}
+  alias AshMongoDB.{Pipeline, Document, Connection, Operation}
   alias Ash.Resource.Info
   alias Ash.Actions.Helpers.Bulk
 
@@ -142,30 +142,51 @@ defmodule AshMongoDB.DataLayer do
   end
 
   def run_query(q, r) do
-    {p, extra} = Pipeline.read(q)
-    with {:ok, docs} <- fetch(r, p, q), do: {:ok, Enum.map(docs, &Document.load(r, &1, extra))}
+    Operation.run(r, :read, fn ->
+      {p, extra} = Pipeline.read(q)
+      with {:ok, docs} <- fetch(r, p, q), do: {:ok, Enum.map(docs, &Document.load(r, &1, extra))}
+    end)
   end
 
   def run_aggregate_query(q, aggs, r) do
-    {p, _} = Pipeline.build(q)
-    aggregate_results(r, q, p, aggs)
+    Operation.run(r, :aggregate, fn ->
+      {p, _} = Pipeline.build(q)
+      aggregate_results(r, q, p, aggs)
+    end)
   end
 
   def run_query_with_lateral_join(q, parents, r, path) do
-    {src, p, extra} = Pipeline.lateral(q, parents, path)
+    Operation.run(r, :lateral, fn ->
+      {src, p, extra} = Pipeline.lateral(q, parents, path)
 
-    with {:ok, docs} <- fetch(src, p, q) do
-      {:ok,
-       Enum.map(docs, fn doc ->
-         Document.load(r, doc, extra)
-         |> Map.put(:__lateral_join_source__, Document.primary_key(src, doc["__ash_source"]))
-       end)}
-    end
+      with {:ok, docs} <- fetch(src, p, q) do
+        {:ok,
+         Enum.map(docs, fn doc ->
+           Document.load(r, doc, extra)
+           |> Map.put(:__lateral_join_source__, Document.primary_key(src, doc["__ash_source"]))
+         end)}
+      end
+    end)
   end
 
   def run_aggregate_query_with_lateral_join(q, aggs, parents, _r, path) do
-    {src, p, _} = Pipeline.lateral(q, parents, path)
-    aggregate_results(src, q, p, aggs)
+    Operation.run(q.resource, :lateral_aggregate, fn ->
+      {src, p, _} = Pipeline.lateral(q, parents, path)
+      aggregate_results(src, q, p, aggs)
+    end)
+  end
+
+  # A single group can stream its input and use indexes without a facet wrapper.
+  defp aggregate_results(src, q, p, [a]) do
+    with {:ok, docs} <- fetch(src, p ++ Pipeline.group(q.resource, a), q) do
+      value =
+        case docs do
+          [%{"value" => v}] when not is_nil(v) -> v
+          _ -> Pipeline.default(a)
+        end
+
+      {:ok, %{a.name => Document.cast(a, value)}}
+    end
   end
 
   defp aggregate_results(src, q, p, aggs) do
@@ -243,7 +264,9 @@ defmodule AshMongoDB.DataLayer do
   end
 
   def create(r, c) do
-    insert(r, document(r, c), c)
+    Operation.run(r, :create, fn ->
+      insert(r, document(r, c), c)
+    end)
   end
 
   defp insert(r, d, c) do
@@ -252,35 +275,37 @@ defmodule AshMongoDB.DataLayer do
   end
 
   def upsert(r, c, keys, identity \\ nil) do
-    keys = keys || Info.primary_key(r)
-    d = document(r, c)
+    Operation.run(r, :upsert, fn ->
+      keys = keys || Info.primary_key(r)
+      d = document(r, c)
 
-    match =
-      Map.new(keys, fn name ->
-        key = Document.field(r, name)
-        {key, %{"$eq" => Map.fetch!(d, key)}}
-      end)
+      match =
+        Map.new(keys, fn name ->
+          key = Document.field(r, name)
+          {key, %{"$eq" => Map.fetch!(d, key)}}
+        end)
 
-    if map_size(match) == 0, do: raise(ArgumentError, "upsert needs at least one key")
+      if map_size(match) == 0, do: raise(ArgumentError, "upsert needs at least one key")
 
-    cond do
-      identity && identity.nils_distinct? && Enum.any?(match, fn {_, v} -> is_nil(v["$eq"]) end) ->
-        insert(r, d, c)
+      cond do
+        identity && identity.nils_distinct? && Enum.any?(match, fn {_, v} -> is_nil(v["$eq"]) end) ->
+          insert(r, d, c)
 
-      identity && identity.where &&
-          !Ash.Expr.eval!(identity.where,
-            resource: r,
-            record: Document.load(r, d),
-            domain: c.domain
-          ) ->
-        insert(r, d, c)
+        identity && identity.where &&
+            !Ash.Expr.eval!(identity.where,
+              resource: r,
+              record: Document.load(r, d),
+              domain: c.domain
+            ) ->
+          insert(r, d, c)
 
-      not is_nil(c.filter) or c.atomics != [] or not is_nil(identity && identity.where) ->
-        atomic(r, fn -> conflict_upsert(r, c, keys, d, match, identity && identity.where) end)
+        not is_nil(c.filter) or c.atomics != [] or not is_nil(identity && identity.where) ->
+          atomic(r, fn -> conflict_upsert(r, c, keys, d, match, identity && identity.where) end)
 
-      true ->
-        do_upsert(r, c, keys, d, match)
-    end
+        true ->
+          do_upsert(r, c, keys, d, match)
+      end
+    end)
   end
 
   defp upsert_fields(r, c, keys) do
@@ -359,21 +384,23 @@ defmodule AshMongoDB.DataLayer do
   end
 
   def bulk_create(r, stream, o) do
-    cs = Enum.to_list(stream)
+    Operation.run(r, :bulk_create, fn ->
+      cs = Enum.to_list(stream)
 
-    atomic(r, fn ->
-      with :ok <- same_tenant(cs),
-           {:ok, records} <- create_batch(r, cs, o) do
-        if o[:return_records?] do
-          records = Enum.zip_with(records, cs, &Bulk.put_metadata/2)
+      atomic(r, fn ->
+        with :ok <- same_tenant(cs),
+             {:ok, records} <- create_batch(r, cs, o) do
+          if o[:return_records?] do
+            records = Enum.zip_with(records, cs, &Bulk.put_metadata/2)
 
-          if o[:return_skipped_upsert?],
-            do: {:ok, records},
-            else: {:ok, Enum.reject(records, &Ash.Resource.get_metadata(&1, :upsert_skipped))}
-        else
-          :ok
+            if o[:return_skipped_upsert?],
+              do: {:ok, records},
+              else: {:ok, Enum.reject(records, &Ash.Resource.get_metadata(&1, :upsert_skipped))}
+          else
+            :ok
+          end
         end
-      end
+      end)
     end)
   end
 
@@ -458,28 +485,30 @@ defmodule AshMongoDB.DataLayer do
   end
 
   def update_many(r, stream, o) do
-    cs = Enum.to_list(stream)
+    Operation.run(r, :update_many, fn ->
+      cs = Enum.to_list(stream)
 
-    atomic(r, fn ->
-      with :ok <- same_tenant(cs) do
-        cs
-        |> Enum.chunk_every(1000)
-        |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
-          case update_batch(r, batch, o) do
-            {:ok, rows} -> {:cont, {:ok, [rows | acc]}}
-            error -> {:halt, error}
+      atomic(r, fn ->
+        with :ok <- same_tenant(cs) do
+          cs
+          |> Enum.chunk_every(1000)
+          |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
+            case update_batch(r, batch, o) do
+              {:ok, rows} -> {:cont, {:ok, [rows | acc]}}
+              error -> {:halt, error}
+            end
+          end)
+          |> case do
+            {:ok, groups} ->
+              if o[:return_records?],
+                do: {:ok, groups |> Enum.reverse() |> List.flatten()},
+                else: :ok
+
+            error ->
+              error
           end
-        end)
-        |> case do
-          {:ok, groups} ->
-            if o[:return_records?],
-              do: {:ok, groups |> Enum.reverse() |> List.flatten()},
-              else: :ok
-
-          error ->
-            error
         end
-      end
+      end)
     end)
   end
 
@@ -564,21 +593,28 @@ defmodule AshMongoDB.DataLayer do
   end
 
   def update(r, c) do
-    with {:ok, res} <- modify(r, c, selector(r, c)) do
-      if res.value, do: {:ok, Document.load(r, res.value)}, else: stale(r, c)
-    end
+    Operation.run(r, :update, fn ->
+      with {:ok, res} <- modify(r, c, selector(r, c)) do
+        if res.value, do: {:ok, Document.load(r, res.value)}, else: stale(r, c)
+      end
+    end)
   end
 
   def destroy(r, c) do
-    with {:ok, d} <- Mongo.find_one_and_delete(repo(r), source(r), selector(r, c), opts(r, c)),
-         do: if(d, do: :ok, else: stale(r, c))
+    Operation.run(r, :destroy, fn ->
+      with {:ok, d} <- Mongo.find_one_and_delete(repo(r), source(r), selector(r, c), opts(r, c)),
+           do: if(d, do: :ok, else: stale(r, c))
+    end)
   end
 
   defp stale(r, c),
     do: {:error, Ash.Error.Changes.StaleRecord.exception(resource: r, filter: c.filter)}
 
-  def update_query(q, c, r, o), do: write_query(:update, q, c, r, o)
-  def destroy_query(q, c, r, o), do: write_query(:destroy, q, c, r, o)
+  def update_query(q, c, r, o),
+    do: Operation.run(r, :update_query, fn -> write_query(:update, q, c, r, o) end)
+
+  def destroy_query(q, c, r, o),
+    do: Operation.run(r, :destroy_query, fn -> write_query(:destroy, q, c, r, o) end)
 
   defp write_query(_, %{combinations: [_ | _]}, _, _, _),
     do: {:error, "combined MongoDB queries are read-only"}
