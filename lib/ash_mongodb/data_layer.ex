@@ -634,7 +634,9 @@ defmodule AshMongoDB.DataLayer do
 
       atomic(r, fn ->
         with :ok <- same_tenant(cs),
-             {:ok, records} <- create_batch(r, cs, o) do
+             {:ok, groups} <- ordered(command_batches(r, cs), &create_batch(r, &1, o)) do
+          records = List.flatten(groups)
+
           if o[:return_records?] do
             records = Enum.zip_with(records, cs, &Bulk.put_metadata/2)
 
@@ -648,6 +650,43 @@ defmodule AshMongoDB.DataLayer do
       end)
     end)
   end
+
+  # Leave space for the update envelope, filters and command metadata.
+  # Keep order and the transaction boundary across all wire commands.
+  defp command_batches(r, cs) do
+    Stream.chunk_while(
+      cs,
+      {[], 0, 0},
+      fn c, {rows, n, bytes} ->
+        size = IO.iodata_length(BSON.encode(Document.dump(r, c.attributes)))
+
+        if size > 16 * 1024 * 1024,
+          do: raise(ArgumentError, "document exceeds MongoDB BSON limit")
+
+        if n > 0 and (n >= 1000 or bytes + size > 8 * 1024 * 1024) do
+          {:cont, Enum.reverse(rows), {[c], 1, size}}
+        else
+          {:cont, {[c | rows], n + 1, bytes + size}}
+        end
+      end,
+      fn
+        {[], _, _} = acc -> {:cont, acc}
+        {rows, _, _} -> {:cont, Enum.reverse(rows), nil}
+      end
+    )
+  end
+
+  defp observed(r, kind, opts, {:ok, rows} = result) do
+    if !opts[:return_records?] and rows != [] do
+      counts = rows |> Enum.frequencies_by(&AshMongoDB.outcome/1) |> Map.delete(nil)
+      if map_size(counts) > 0, do: Operation.counts(r, kind, counts)
+      {:ok, []}
+    else
+      result
+    end
+  end
+
+  defp observed(_, _, _, error), do: error
 
   defp same_tenant(cs) do
     if length(Enum.uniq_by(cs, & &1.to_tenant)) <= 1,
@@ -721,13 +760,13 @@ defmodule AshMongoDB.DataLayer do
       end
     else
       # Repeated keys and guarded expressions must observe earlier writes.
-      ordered(cs, &upsert(r, &1, keys, identity))
+      observed(r, :upsert, o, ordered(cs, &upsert(r, &1, keys, identity)))
     end
   end
 
   defp create_batch(r, cs, o) do
     if Integrity.enabled?(r, :create) or Info.temporal?(r),
-      do: ordered(cs, &create(r, &1)),
+      do: observed(r, :create, o, ordered(cs, &create(r, &1))),
       else: insert_batch(r, cs, o)
   end
 
@@ -764,8 +803,7 @@ defmodule AshMongoDB.DataLayer do
 
       atomic(r, fn ->
         with :ok <- same_tenant(cs) do
-          cs
-          |> Enum.chunk_every(1000)
+          command_batches(r, cs)
           |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
             case update_batch(r, batch, o) do
               {:ok, rows} -> {:cont, {:ok, [rows | acc]}}
@@ -790,7 +828,7 @@ defmodule AshMongoDB.DataLayer do
   # guarded targets in the transaction before changing any guard fields.
   defp update_batch(r, cs, o) do
     if Integrity.enabled?(r, :update) || Info.temporal?(r) || Enum.any?(cs, &joined?(r, &1)),
-      do: ordered(cs, &update(r, &1)),
+      do: observed(r, :update, o, ordered(cs, &update(r, &1))),
       else: update_documents(r, cs, o)
   end
 
@@ -1012,9 +1050,12 @@ defmodule AshMongoDB.DataLayer do
 
           with {:ok, rows} <-
                  snapshot_write(r, %{c | as_of: at}, [%{"$match" => tenant_filter(c)} | p], kind) do
-            if o[:return_records?],
-              do: {:ok, Enum.map(rows, &Bulk.put_metadata(&1, c))},
-              else: :ok
+            if o[:return_records?] do
+              {:ok, Enum.map(rows, &Bulk.put_metadata(&1, c))}
+            else
+              observed(r, kind, o, {:ok, rows})
+              :ok
+            end
           end
         end)
 

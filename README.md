@@ -137,7 +137,7 @@ Write spans add counts for observed outcomes such as `:inserted` and `:unchanged
 
 Add `track_updates?(false)` in a resource’s `mongodb` block to skip per-record update metadata and the guarded read on single computed updates. The default is true. Creates, upserts and deletes retain their outcomes. Simple bulk upserts reconstruct literal assignments from one pre-image read.
 
-Subscribe to `[:ash_mongodb, :write, :counts]` for native insert, distinct-key upsert, update and delete batch counts when the data layer receives a non-returning write. Ash may request records internally even if the caller discards them. Measurements are per driver command before commit. Retries may emit multiple events. These counts exclude joined, temporal and per-record fallback writes. Use returned records for a complete per-input summary.
+Subscribe to `[:ash_mongodb, :write, :counts]` for native insert, distinct-key upsert, update and delete batch counts when the data layer receives a non-returning write. Ash may request records internally even if the caller discards them. Measurements are per command or ordered fallback batch before commit. Joined and temporal writes report available outcomes. Retries may emit multiple events. An untracked update may omit counts. Use returned records for a complete per-input summary.
 
 ```elixir
 result = AshMongoDB.write_result(record)
@@ -467,3 +467,5 @@ Atlas results expose `record.calculations.search_score`. Vector prefilters use s
 Use `AshMongoDB.Feed.resume!(Item, "billing")` in a trusted backend. After processing each raw notification successfully, call `AshMongoDB.Feed.acknowledge("billing", notification)`. Use one consumer per name and make processing idempotent. Unacknowledged events can replay once a checkpoint exists. Checkpoints live in `__ash_checkpoints` in the same database and remain usable while the oplog retains the token. The initial subscription starts at the current time.
 
 For user-facing changes, use `AshMongoDB.Feed.subscribe!(Item, actor: actor)`. It re-reads through Ash and emits `{:record, record}` or `{:removed, primary_key}`. A removal only references a key already delivered to this subscriber. It contains no old document and may also signal loss of visibility. The stream retains a key per visible record in memory until removal or disconnect. Rebuild state from an authorized read after reconnecting. Never expose raw resume streams to users.
+
+Bulk creates and per-record updates split ordered command batches at 1,000 inputs or approximately 8 MiB of encoded attributes. A single item may exceed the batching target but must still fit MongoDB limits. The estimate excludes expressions and envelope overhead. Atomic bulk operations preserve a single transaction across commands within a data-layer call. Query-based writes that need the original match set still retain matching IDs or projections. Use bounded Ash action batches when transactions can be independent.

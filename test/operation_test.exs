@@ -168,4 +168,50 @@ defmodule OperationTest do
     Ash.bulk_destroy!(FastItem, :destroy, %{}, strategy: :atomic)
     assert_received {%{deleted: 4}, %{operation: :destroy}}
   end
+
+  test "fallback counts preserve repeated upsert outcomes" do
+    id = make_ref()
+
+    :ok =
+      :telemetry.attach(id, [:ash_mongodb, :write, :counts], &__MODULE__.handle_event/4, self())
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    Ash.bulk_create!(
+      [%{name: "A", score: 1}, %{name: "A", score: 2}, %{name: "A", score: 2}],
+      Author,
+      :create,
+      upsert?: true,
+      upsert_identity: :unique_name,
+      upsert_fields: [:score]
+    )
+
+    assert_received {%{inserted: 1, updated: 1, unchanged: 1}, %{operation: :upsert}}
+  end
+
+  test "large values split commands while retaining order and rollback" do
+    big = String.duplicate("x", 4_300_000)
+    rows = for id <- 1..2, do: %{details: %{"payload" => big, "n" => id}}
+
+    result =
+      Ash.bulk_create!(rows, Inventory, :create,
+        return_records?: true,
+        sorted?: true,
+        batch_size: 2
+      )
+
+    assert Enum.map(result.records, & &1.details["n"]) == [1, 2]
+    same = Ash.UUID.generate()
+
+    changesets =
+      for attrs <- rows,
+          do:
+            Ash.Changeset.for_create(Inventory, :create, attrs)
+            |> Ash.Changeset.force_change_attribute(:id, same)
+
+    assert {:error, _} =
+             AshMongoDB.DataLayer.bulk_create(Inventory, changesets, %{return_records?: false})
+
+    assert Ash.count!(Inventory) == 2
+  end
 end
