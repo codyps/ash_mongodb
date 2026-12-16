@@ -79,11 +79,14 @@ defmodule ConsistencyTest do
                Author,
                fn ->
                  Ash.create!(Author, %{name: "expire"})
-                 Process.sleep(150)
+                 send(self(), :wrote_before_expiry)
+                 Process.sleep(max(0, Connection.remaining(3000)) + 20)
                  :ok
                end,
-               timeout: 100
+               timeout: 3000
              )
+
+    assert_received :wrote_before_expiry
 
     assert Ash.count!(Author) == 0
 
