@@ -179,6 +179,11 @@ defmodule AshMongoDB.DataLayer do
   defp fetch(r, p, scope, decode) do
     options = Map.get(scope, :read_options, [])
 
+    options =
+      if AshMongoDB.Consistency.options()[:causal],
+        do: Keyword.put(options, :read_concern, %{level: "majority"}),
+        else: options
+
     if in_transaction?(r) and options[:read_preference] not in [nil, %{mode: :primary}],
       do: raise(ArgumentError, "MongoDB transactions require primary reads")
 
@@ -403,6 +408,9 @@ defmodule AshMongoDB.DataLayer do
     atomic(r, fn -> Connection.with_deadline(timeout, fn -> {:ok, fun.()} end) end, 0)
   end
 
+  @doc false
+  def transaction_with_retries(r, fun, retries), do: atomic(r, fun, retries)
+
   defp atomic(r, fun, retries \\ nil) do
     retries =
       retries || Spark.Dsl.Extension.get_opt(r, [:mongodb], :write_retry_seconds) ||
@@ -412,11 +420,11 @@ defmodule AshMongoDB.DataLayer do
       in_transaction?(r) ->
         fun.()
 
-      Mongo.get_session([]) != nil ->
+      Mongo.get_session([]) != nil and !AshMongoDB.Consistency.options()[:causal] ->
         {:error, RuntimeError.exception("cannot switch Mongo sessions")}
 
       true ->
-        Mongo.transaction(
+        AshMongoDB.Consistency.run(
           repo(r),
           Operation.transaction_callback(r, fn ->
             Process.put(__MODULE__, repo(r))
@@ -429,7 +437,7 @@ defmodule AshMongoDB.DataLayer do
               Process.delete(__MODULE__)
             end
           end),
-          [transaction_retry_timeout_s: retries] ++ Connection.write_concern()
+          retries
         )
     end
   end

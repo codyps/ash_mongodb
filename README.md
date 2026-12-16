@@ -603,3 +603,27 @@ end
 For a MongoDB view, use `mode: :view` and `AshMongoDB.ReadModel.migrate(AuthorSummary)`. Pass the exact old pipeline with `previous:` for reviewed changes or rollback. For materializations, `ReadModel.refresh!(AuthorSummary)` replaces the entire target via `$out`. With `mode: :merge` the operation upserts results via `$merge` and leaves unrelated IDs in place. Run `mix ash_mongodb.rebuild MyApp.AuthorSummary` for a full rebuild in dependency order. Use `--tenant` for context tenancy. Pause followers before rebuilding or changing definitions.
 
 `ReadModel.follow!(AuthorSummary)` initializes a baseline and follows source changes with a durable consumer checkpoint. It supports document-local, ID-preserving match, set, addFields and project stages. Only use deterministic expressions on the current source document. It re-queries the current projection for every changed ID and removes rows that leave the filter. Rebuild grouped models explicitly. Provisioning and refresh bypass source actions, so use dedicated non-temporal sources without authorizers, attribute tenancy or base filters. Apply access controls on the target.
+
+## Read and write consistency
+
+```elixir
+alias AshMongoDB.{Consistency, Native}
+
+Native.read_options(Author, read_concern: :majority) |> Ash.read!()
+
+Consistency.with_options(Author, [write_concern: [w: :majority, j: true], max_commit_time_ms: 5000], fn ->
+  Ash.create!(Author, %{name: "River"})
+end)
+
+Consistency.causal(Author, fn ->
+  author = Ash.create!(Author, %{name: "Lake"})
+  Consistency.await(fn -> Ash.get!(Author, author.id) end)
+end)
+
+Consistency.snapshot(Author, fn -> {:ok, Ash.count!(Author)} end,
+  timeout: 5000, max_commit_time_ms: 2000, retry_seconds: 0)
+```
+
+Scope options before an action starts a transaction. Causal sessions use majority reads and writes on one topology. Keep calls serial in the opening process or use the awaited task helper. Independent tasks do not inherit the session. Snapshot transactions establish the snapshot at entry, including when the callback writes first. Pass a context tenant for the initial snapshot read. Return `:ok` or `{:ok, result}` to commit or `{:error, reason}` to roll back. Callback deadlines and commit limits are separate. A positive retry window may repeat a callback, so only enable it for idempotent work.
+
+Migration locks normally fail closed. Set `config :ash_mongodb, recover_after_ms: 60_000` to allow a local monitor to release the exact owner token after the owner process dies and a grace period elapses. Choose a grace period that allows outstanding server commands to finish. A lost VM still requires manual inspection and cleanup.

@@ -27,7 +27,14 @@ defmodule AshMongoDB.Connection do
 
   @doc false
   def write_concern do
-    opts = Application.get_env(:ash_mongodb, :write_concern, [])
+    validate_concern!(
+      AshMongoDB.Consistency.options()[:write_concern] ||
+        Application.get_env(:ash_mongodb, :write_concern, [])
+    )
+  end
+
+  @doc false
+  def validate_concern!(opts) do
     Keyword.validate!(opts, [:w, :j, :wtimeout])
 
     for pair <- opts do
@@ -44,9 +51,20 @@ defmodule AshMongoDB.Connection do
 
   @doc false
   def read_options(opts) do
-    Keyword.validate!(opts, [:comment, :hint, :allow_disk_use, :batch_size, :read_preference])
+    Keyword.validate!(opts, [
+      :read_concern,
+      :comment,
+      :hint,
+      :allow_disk_use,
+      :batch_size,
+      :read_preference
+    ])
 
     Enum.map(opts, fn
+      {:read_concern, level}
+      when level in [:majority, :local, :available, :linearizable, :snapshot] ->
+        {:read_concern, %{level: to_string(level)}}
+
       {:read_preference, mode}
       when mode in [:primary, :secondary, :primary_preferred, :secondary_preferred, :nearest] ->
         {:read_preference, %{mode: mode}}
@@ -70,6 +88,9 @@ defmodule AshMongoDB.Connection do
 
   def options(r, scope) do
     repo = repo(r)
+
+    if AshMongoDB.Consistency.options()[:repo] not in [nil, repo],
+      do: raise(ArgumentError, "cannot switch scoped MongoDB topology")
 
     if Process.get(AshMongoDB.DataLayer) not in [nil, repo],
       do: raise(ArgumentError, "cannot switch MongoDB topology inside a transaction")

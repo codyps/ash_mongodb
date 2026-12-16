@@ -85,7 +85,7 @@ defmodule AshMongoDB.Migrations do
       else: with_lock(r, opts, fn -> execute(r, action, opts, repo, driver) end)
   end
 
-  @doc "Serialize schema operations for one database and collection. Locks fail closed after crashes."
+  @doc "Serialize collection changes. Optionally release a crashed local owner's lock after a grace period."
   def with_lock(r, opts, fun) do
     repo = Connection.repo(r)
     driver = Connection.options(r, Map.new(opts))
@@ -96,13 +96,40 @@ defmodule AshMongoDB.Migrations do
       "started" => DateTime.utc_now()
     }
 
+    grace =
+      Keyword.get(opts, :recover_after_ms, Application.get_env(:ash_mongodb, :recover_after_ms))
+
+    unless is_nil(grace) or (is_integer(grace) and grace > 0),
+      do: raise(ArgumentError, "invalid recovery delay")
+
     case Mongo.insert_one(repo, "__ash_schema_locks", doc, driver) do
       {:ok, _} ->
+        key = Map.take(doc, ["_id", "owner"])
+        owner = self()
+
+        watcher =
+          if grace do
+            spawn(fn ->
+              ref = Process.monitor(owner)
+
+              receive do
+                :released ->
+                  :ok
+
+                {:DOWN, ^ref, _, _, _} ->
+                  Process.sleep(grace)
+                  Mongo.delete_one(repo, "__ash_schema_locks", key, driver)
+              end
+            end)
+          end
+
         try do
           fun.()
         after
           {:ok, %{deleted_count: 1}} =
-            Mongo.delete_one(repo, "__ash_schema_locks", Map.take(doc, ["_id", "owner"]), driver)
+            Mongo.delete_one(repo, "__ash_schema_locks", key, driver)
+
+          if watcher, do: send(watcher, :released)
         end
 
       {:error, %Mongo.WriteError{write_errors: [%{"code" => 11000} | _]}} ->
