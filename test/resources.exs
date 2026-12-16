@@ -93,6 +93,21 @@ defmodule Author do
       )
     end
 
+    update :copy_followed_score do
+      change(atomic_update(:score, expr(sum(following, field: :score))))
+    end
+
+    create :refresh do
+      upsert?(true)
+      upsert_identity(:unique_name)
+      upsert_fields([:score])
+      change(atomic_update(:score, expr(total + upsert_conflict(:score))))
+    end
+
+    update :rescore do
+      change(atomic_update(:score, expr(if exists(posts, likes > 1), do: total, else: 0)))
+    end
+
     update :require_name do
       change(atomic_update(:name, expr(if score > 0, do: name, else: nil)))
     end

@@ -131,43 +131,10 @@ defmodule AshMongoDB.Temporal do
     end
   end
 
-  def mutate(r, c, pipeline, operation, changes) do
-    # Select versions first so newly split portions cannot be selected again.
-    with {:ok, rows} <- DataLayer.fetch(r, pipeline, c) do
-      rows
-      |> Enum.uniq_by(& &1["_id"])
-      |> Enum.reduce_while({:ok, []}, fn row, {:ok, acc} ->
-        case revise(r, c, row["_id"], operation, changes) do
-          {:ok, v} -> {:cont, {:ok, [v | acc]}}
-          err -> {:halt, err}
-        end
-      end)
-      |> case do
-        {:ok, records} -> {:ok, Enum.reverse(records)}
-        error -> error
-      end
-    end
-  end
+  def revise(r, c, old, updated, operation) do
+    selector = %{"_id" => old["_id"]}
 
-  defp revise(r, c, id, operation, changes) do
-    selector = %{"_id" => id}
-
-    fields =
-      case changes do
-        [] -> %{}
-        [%{"$set" => assignments}] -> assignments
-      end
-
-    pipeline = [
-      %{"$match" => selector},
-      %{
-        "$project" => %{"before" => "$$ROOT", "after" => %{"$mergeObjects" => ["$$ROOT", fields]}}
-      }
-    ]
-
-    with {:ok, [%{"before" => old, "after" => updated}]} <-
-           DataLayer.fetch(r, pipeline, c) |> Pipeline.translate_error(c.atomics),
-         {:ok, window} <- Ash.Temporal.write_period(r, c.as_of || :now),
+    with {:ok, window} <- Ash.Temporal.write_period(r, c.as_of || :now),
          :ok <- valid_window(window),
          {:ok, %{deleted_count: 1}} <-
            Mongo.delete_one(

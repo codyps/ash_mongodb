@@ -455,14 +455,13 @@ defmodule AshMongoDB.DataLayer do
 
           # Compare the stored result of atomic expressions, including expressions
           # that evaluate back to their original value. Ignore lookup scratch fields.
-          if Info.temporal?(r) do
+          if Info.temporal?(r) or joined?(r, changeset) do
             with {:ok, [row]} <-
-                   Temporal.mutate(
+                   snapshot_write(
                      r,
                      changeset,
                      [%{"$match" => %{"_id" => doc["_id"]}}],
-                     :upsert,
-                     changes(r, changeset)
+                     :upsert
                    ),
                  do: {:ok, row}
           else
@@ -674,7 +673,9 @@ defmodule AshMongoDB.DataLayer do
   # Ash groups inputs by their shared guard and atomic expressions. Resolve
   # guarded targets in the transaction before changing any guard fields.
   defp update_batch(r, cs, o) do
-    if Info.temporal?(r), do: ordered(cs, &update(r, &1)), else: update_documents(r, cs, o)
+    if Info.temporal?(r) || Enum.any?(cs, &joined?(r, &1)),
+      do: ordered(cs, &update(r, &1)),
+      else: update_documents(r, cs, o)
   end
 
   defp update_documents(r, [c | _] = cs, o) do
@@ -747,7 +748,16 @@ defmodule AshMongoDB.DataLayer do
     if c.filter, do: Map.put(m, "$expr", Pipeline.scalar(r, c.filter)), else: m
   end
 
+  defp joined?(r, c) do
+    Enum.any?(c.atomics, fn {_, e} -> elem(Pipeline.expression(r, e), 0) != [] end)
+  end
+
   defp changes(r, c) do
+    {[], fields} = assignments(r, c)
+    [%{"$set" => fields}]
+  end
+
+  defp assignments(r, c) do
     if Enum.any?(
          Info.primary_key(r),
          &(Map.has_key?(c.attributes, &1) or Keyword.has_key?(c.atomics, &1))
@@ -756,12 +766,74 @@ defmodule AshMongoDB.DataLayer do
 
     attrs = Map.new(Document.dump(r, c.attributes), fn {k, v} -> {k, %{"$literal" => v}} end)
 
-    fields =
-      Enum.reduce(c.atomics, attrs, fn {k, e}, acc ->
-        Map.put(acc, Document.field(r, k), Pipeline.scalar(r, e))
-      end)
+    Enum.reduce(c.atomics, {[], attrs}, fn {k, e}, {steps, fields} ->
+      {st, v} = Pipeline.expression(r, e)
+      {steps ++ st, Map.put(fields, Document.field(r, k), v)}
+    end)
+  end
 
-    [%{"$set" => fields}]
+  # $lookup cannot be used directly in an update pipeline. Freeze all
+  # targets and evaluate every expression against the same snapshot
+  # before issuing any writes, including for self-referential joins.
+  defp snapshot_write(r, c, p, kind) do
+    {steps, fields} =
+      if kind == :destroy,
+        do: {[], %{}},
+        else: Temporal.with_instant(c.as_of, fn -> assignments(r, c) end)
+
+    pipeline = p ++ [%{"$project" => %{"_id" => 1}}]
+
+    with {:ok, ids} <- fetch(r, pipeline, c) do
+      ids = Enum.uniq(Enum.map(ids, & &1["_id"]))
+      key = "__ash_old_" <> Integer.to_string(System.unique_integer([:positive]))
+
+      select =
+        [%{"$set" => %{key => "$$ROOT"}}] ++
+          steps ++
+          [
+            %{
+              "$project" => %{
+                "before" => "$" <> key,
+                "fields" => %{"$mergeObjects" => [%{}, fields]}
+              }
+            }
+          ]
+
+      with {:ok, groups} <-
+             ordered(Enum.chunk_every(ids, 1000), fn chunk ->
+               p = [%{"$match" => %{"_id" => %{"$in" => chunk}}} | select]
+               fetch(r, p, c) |> Pipeline.translate_error(c.atomics)
+             end) do
+        indexed = Map.new(List.flatten(groups), &{&1["_id"], &1})
+        rows = Enum.map(ids, &Map.fetch!(indexed, &1))
+
+        if Info.temporal?(r) do
+          ordered(rows, fn %{"before" => old, "fields" => values} ->
+            Temporal.revise(r, c, old, Map.merge(old, values), kind)
+          end)
+        else
+          write_values(r, c, kind, rows)
+        end
+      end
+    end
+  end
+
+  defp write_values(r, c, kind, rows) do
+    with {:ok, groups} <-
+           ordered(Enum.chunk_every(rows, 1000), fn chunk ->
+             updates =
+               Enum.map(chunk, fn row ->
+                 [q: %{"_id" => row["_id"]}, u: %{"$set" => row["fields"]}]
+               end)
+
+             with {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, c)) do
+               {:ok,
+                Enum.map(chunk, fn %{"before" => old, "fields" => values} ->
+                  WriteResult.load(r, kind, old, Map.merge(old, values), c)
+                end)}
+             end
+           end),
+         do: {:ok, List.flatten(groups)}
   end
 
   def update(r, c), do: Operation.run(r, :update, fn -> single(:update, r, c) end)
@@ -769,14 +841,14 @@ defmodule AshMongoDB.DataLayer do
 
   defp single(kind, r, c) do
     cond do
-      Info.temporal?(r) ->
+      Info.temporal?(r) or (kind == :update and joined?(r, c)) ->
         match =
           Map.merge(tenant_filter(c), Document.dump(r, Map.take(c.data, Info.primary_key(r))))
 
         p = [%{"$match" => match}] ++ Temporal.scope(r, c.as_of) ++ Pipeline.filter(r, c.filter)
 
         atomic(r, fn ->
-          with {:ok, rows} <- temporal_rows(kind, r, c, p) do
+          with {:ok, rows} <- snapshot_write(r, c, p, kind) do
             cond do
               rows == [] -> stale(r, c)
               kind == :destroy -> :ok
@@ -796,11 +868,6 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
-  defp temporal_rows(kind, r, c, p) do
-    changes = if kind == :destroy, do: [], else: changes(r, c)
-    Temporal.mutate(r, c, p, kind, changes)
-  end
-
   defp stale(r, c),
     do: {:error, Ash.Error.Changes.StaleRecord.exception(resource: r, filter: c.filter)}
 
@@ -812,14 +879,14 @@ defmodule AshMongoDB.DataLayer do
 
   defp write_query(kind, q, c, r, o) do
     cond do
-      Info.temporal?(r) ->
+      Info.temporal?(r) or (kind == :update and joined?(r, c)) ->
         atomic(r, fn ->
           c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
           at = c.as_of || q.as_of || DateTime.utc_now()
           {p, _} = Pipeline.build(merge_filter(%{q | as_of: at}, c.filter))
 
           with {:ok, rows} <-
-                 temporal_rows(kind, r, %{c | as_of: at}, [%{"$match" => tenant_filter(c)} | p]) do
+                 snapshot_write(r, %{c | as_of: at}, [%{"$match" => tenant_filter(c)} | p], kind) do
             if o[:return_records?],
               do: {:ok, Enum.map(rows, &Bulk.put_metadata(&1, c))},
               else: :ok
