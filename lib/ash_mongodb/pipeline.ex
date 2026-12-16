@@ -253,6 +253,11 @@ defmodule AshMongoDB.Pipeline do
       end
 
     extras =
+      Enum.reduce(AshMongoDB.Atlas.metadata(q), extras, fn {key, name, _, type}, acc ->
+        [{key, :calculations, %{name: name, load: nil, type: type, constraints: []}} | acc]
+      end)
+
+    extras =
       Enum.reduce(q.window || [], extras, fn {_, key, name, type}, acc ->
         [{key, :calculations, %{name: name, load: nil, type: type, constraints: []}} | acc]
       end)

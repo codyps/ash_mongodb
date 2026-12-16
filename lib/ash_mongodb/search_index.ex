@@ -2,6 +2,30 @@ defmodule AshMongoDB.SearchIndex do
   @moduledoc "Explicit Atlas Search index operations for deployment scripts. Builds complete asynchronously."
   alias AshMongoDB.{DataLayer, Connection}
 
+  @doc "Build a vector index definition with optional quantization and scalar filter paths."
+  def vector_definition(r, field, dimensions, opts \\ [])
+      when is_integer(dimensions) and dimensions > 0 do
+    opts = Keyword.validate!(opts, similarity: :cosine, quantization: :none, filters: [])
+
+    unless opts[:similarity] in [:cosine, :euclidean, :dotProduct] and
+             opts[:quantization] in [:none, :scalar, :binary] and
+             (opts[:quantization] != :binary or rem(dimensions, 8) == 0),
+           do: raise(ArgumentError, "invalid vector index options")
+
+    path = &AshMongoDB.Document.field(r, &1)
+
+    spec = %{
+      "type" => "vector",
+      "path" => path.(field),
+      "numDimensions" => dimensions,
+      "similarity" => to_string(opts[:similarity]),
+      "quantization" => to_string(opts[:quantization])
+    }
+
+    filters = for key <- opts[:filters], do: %{"type" => "filter", "path" => path.(key)}
+    %{"fields" => [spec | filters]}
+  end
+
   def list(r, opts \\ []) do
     case Mongo.aggregate(
            Connection.repo(r),

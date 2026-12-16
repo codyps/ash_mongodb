@@ -68,15 +68,10 @@ defmodule AshMongoDB.Native do
   end
 
   @doc "Indexed Atlas text search. Requires a compatible Atlas Search index."
-  def atlas(query, field, index, text) when is_binary(text) and is_binary(index) do
+  def atlas(query, field, index, text, opts \\ []) when is_binary(text) and is_binary(index) do
     q = Ash.Query.new(query)
-
-    stage(q, %{
-      "$search" => %{
-        "index" => index,
-        "text" => %{"path" => Document.field(q.resource, field), "query" => text}
-      }
-    })
+    spec = AshMongoDB.Atlas.text(q.resource, field, index, text, opts)
+    stage(q, %{"$search" => spec}, opts)
   end
 
   @doc "Add a named window. Windows run after filtering and before pagination."
@@ -103,20 +98,15 @@ defmodule AshMongoDB.Native do
     q = Ash.Query.new(query)
 
     if !Enum.all?(vector, &is_number/1) or vector == [] or
-         Info.multitenancy_strategy(q.resource) == :attribute or Info.temporal?(q.resource),
+         Info.temporal?(q.resource),
        do:
          raise(
            ArgumentError,
-           "expected numeric vector and a single-tenant, non-temporal collection"
+           "expected numeric vector and a non-temporal collection"
          )
 
-    opts = Keyword.validate!(opts, [:filter])
-    prefilter = Document.dump(q.resource, opts[:filter] || [])
-
-    unless Enum.all?(prefilter, fn {_, v} ->
-             is_number(v) or is_boolean(v) or is_binary(v) or is_struct(v, BSON.ObjectId)
-           end),
-           do: raise(ArgumentError, "vector filters require scalar equalities")
+    opts = Keyword.validate!(opts, [:filter, :prefilter_fields, :exact?])
+    prefilter = AshMongoDB.Atlas.scalars(q.resource, opts[:filter] || [])
 
     spec = %{
       "index" => index,
@@ -126,18 +116,33 @@ defmodule AshMongoDB.Native do
       "limit" => limit
     }
 
-    stage(q, %{
-      "$vectorSearch" => if(prefilter == %{}, do: spec, else: Map.put(spec, "filter", prefilter))
-    })
+    spec =
+      if opts[:exact?],
+        do: spec |> Map.delete("numCandidates") |> Map.put("exact", true),
+        else: spec
+
+    stage(
+      q,
+      %{
+        "$vectorSearch" =>
+          if(prefilter == %{}, do: spec, else: Map.put(spec, "filter", prefilter))
+      },
+      opts
+    )
   end
 
-  defp stage(query, stage) do
+  defp stage(query, stage, opts \\ []) do
     q = Ash.Query.new(query)
 
     if get_in(q.context, [:data_layer, :mongo_search]),
       do: raise(ArgumentError, "only one initial search stage is allowed")
 
-    Ash.Query.set_context(q, %{data_layer: %{mongo_search: stage}})
+    Ash.Query.set_context(q, %{
+      data_layer: %{
+        mongo_search: stage,
+        mongo_search_options: Keyword.take(opts, [:prefilter_fields, :token?])
+      }
+    })
   end
 
   def stages(%{search: nil}), do: []
@@ -173,15 +178,21 @@ defmodule AshMongoDB.Native do
 
   def stages(%{search: %{"$geoNear" => _} = stage}) when map_size(stage) == 1, do: [stage]
 
-  def stages(%{search: %{"$vectorSearch" => _} = stage}) when map_size(stage) == 1,
-    do: score(stage, "vectorSearchScore")
+  def stages(%{search: stage} = q)
+      when map_size(stage) == 1 and
+             (is_map_key(stage, "$vectorSearch") or is_map_key(stage, "$search")) do
+    meta = if stage["$search"], do: "searchScore", else: "vectorSearchScore"
 
-  def stages(%{search: %{"$search" => _} = stage}) when map_size(stage) == 1,
-    do: score(stage, "searchScore")
+    props =
+      Map.new(AshMongoDB.Atlas.metadata(q), fn {key, _, name, _} -> {key, %{"$meta" => name}} end)
+
+    [
+      AshMongoDB.Atlas.prepare(q, stage),
+      %{"$set" => Map.put(props, "__ash_score", %{"$meta" => meta})}
+    ]
+  end
 
   def stages(_), do: raise(ArgumentError, "invalid search stage")
-
-  defp score(stage, meta), do: [stage, %{"$set" => %{"__ash_score" => %{"$meta" => meta}}}]
 
   @doc "Stream documents lazily with a bounded driver cursor. Does not run Ash authorization or loads."
   def raw_stream!(query, opts \\ []) do

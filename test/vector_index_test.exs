@@ -82,6 +82,22 @@ defmodule VectorIndexTest do
     rows = Ash.read!(q)
     assert Enum.sort(Enum.map(rows, & &1.title)) == ["river", "river crossing"]
     assert Enum.all?(rows, &(&1.calculations.search_score > 0))
+
+    [one | _] =
+      Native.atlas(Place, :title, "titles", "river",
+        highlight?: true,
+        token?: true,
+        score_details?: true
+      )
+      |> Ash.read!()
+
+    assert [_ | _] = one.calculations.highlights
+    assert is_map(one.calculations.score_details)
+    token = one.calculations.search_token
+    assert is_binary(token)
+    assert [two] = Ash.read!(Native.atlas(Place, :title, "titles", "river", after: token))
+    refute two.id == one.id
+    assert length(Ash.read!(Native.atlas(Place, :title, "titles", "rivir", fuzzy: 1))) == 2
     assert {:ok, rows} = SearchIndex.list(Place)
     live = Enum.find(rows, &(&1["name"] == "titles"))["latestDefinition"]
     assert is_map(live)

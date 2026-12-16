@@ -345,7 +345,7 @@ Native.near(Place, :point, {-73.98, 40.75}, max_distance: 500) |> Ash.read!()
 Native.vector(Item, :embedding, "similar", vector, 10, 100) |> Ash.read!()
 ```
 
-Proximity results include `record.calculations.distance_meters`. Indexed vector search requires a compatible server and an existing vector index. It retrieves candidates before outer Ash filters, which can reduce the result count. It excludes temporal and attribute-tenant resources. These initial stages cannot be combined with one another or set operations.
+Proximity results include `record.calculations.distance_meters`. Indexed vector search requires a compatible server and an existing vector index. It retrieves candidates before outer Ash filters, which can reduce the result count. It excludes temporal resources. Attribute tenants require an indexed tenant filter. These initial stages cannot be combined with one another or set operations.
 
 For authorized streaming reads, use an Ash read action with keyset pagination. For ongoing changes, `watch_records!` looks up each changed record through its primary Ash read action with authorization enabled. Both paths apply row and field policies.
 
@@ -551,3 +551,19 @@ Reports return maps. Measures include count (the default), sum, avg, min, max, p
 Time series downsample in UTC and omit missing timestamps. Fill missing intervals between each group's first and last bucket with `:linear`, `:locf` (carry forward) or `:zero`. Bound the time range before densifying. Use `TimeSeries.time_weighted/1` after `average/2` to integrate bucket averages using trapezoids divided by elapsed time. A single observation has no elapsed interval and returns nil. Retention is configured separately through TTL or time-series collection expiry.
 
 **Execution modes.** The default performs an authorized Ash read of the report attributes and passes those projected values as literal documents to a MongoDB aggregation. It rejects inaccessible fields, more than 10,000 input records or a pipeline exceeding 12 MiB. Bound large inputs with filters. For large trusted jobs, `Analytics.run_trusted!/1` or `TimeSeries.run_trusted!/1` executes directly against the collection without an Ash action, preparations or authorization. It rejects resources with authorizers or attribute tenancy. Both modes honor query limits before grouping. Use public, non-sensitive attributes.
+
+## Advanced search
+
+```elixir
+alias AshMongoDB.{Native, Atlas}
+words = Native.atlas(Item, :description, "words", "river",
+  fuzzy: 1, boost: 2, should: [title: "lake"], must_not: [title: "closed"],
+  highlight?: true, token?: true, score_details?: true)
+nearest = Native.vector(Item, :embedding, "similar", embedding, 50, 200,
+  prefilter_fields: [:status])
+Atlas.hybrid!(words, nearest, weights: [1, 2], limit: 10, actor: actor)
+```
+
+Use `autocomplete?: true` with an autocomplete mapping or `synonyms: "name"` on a text index without fuzzy matching. Optional record calculations include `highlights`, `score_details` and `search_token`. Pass the last token as `after: token` on the same search without an outer sort. Use trusted search fields. Filter paths require compatible index mappings, including token mappings for string equality. Attribute tenancy adds an index filter automatically. Both search types accept scalar `filter:` equalities and `prefilter_fields:` to copy eligible top-level Ash equality filters into the index query. Outer Ash filters remain in place. Use `exact?: true` on vector reads for exhaustive search. `SearchIndex.vector_definition/4` builds definitions with `:none`, `:scalar` or `:binary` quantization.
+
+Hybrid search merges two independently authorized reads in Elixir using weighted reciprocal ranks, with a constant of 60 and a default candidate pool of at least 50 per branch. It returns `calculations.fusion_score`. Use the same actor, resource and tenant. The reads can observe different moments. For authorized counts and grouped facets, use the search query as input to `Analytics.facets!/2`. Its input bounds apply.
