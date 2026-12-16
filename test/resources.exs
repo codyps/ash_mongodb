@@ -15,6 +15,7 @@ defmodule TestDomain do
     resource(CatalogItem)
     resource(FastItem)
     resource(Place)
+    resource(Inventory)
     resource(Handle)
     resource(Folder)
     resource(FolderItem)
@@ -738,5 +739,31 @@ defmodule FolderNote do
   actions do
     default_accept(:*)
     defaults([:read, :create, :update, :destroy])
+  end
+end
+
+defmodule Inventory do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("inventory")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:revision, :integer, default: 1, allow_nil?: false)
+    attribute(:tags, {:array, :string}, public?: true, default: [])
+    attribute(:details, :map, public?: true, default: %{})
+    attribute(:lines, {:array, :map}, public?: true, default: [])
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :destroy, :update])
+
+    update :edit do
+      change(optimistic_lock(:revision))
+    end
   end
 end

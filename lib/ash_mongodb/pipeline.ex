@@ -16,7 +16,7 @@ defmodule AshMongoDB.Pipeline do
         filter(r, q.filter) ++ distinct(q) ++ sort(r, q.sort) ++ page(q)
 
     entries =
-      Enum.map(q.aggregates, &{:aggregates, &1, &1}) ++
+      aggregate_entries(r, q.aggregates) ++
         Enum.map(q.calculations, fn {c, e} -> {:calculations, c, hydrate(r, e)} end)
 
     outputs =
@@ -30,10 +30,66 @@ defmodule AshMongoDB.Pipeline do
               do: {branch_field(r, calc.name), :calculations, calc}
       end
 
-    Enum.reduce(entries, {p, outputs}, fn {kind, a, e}, {p, extras} ->
-      {steps, value} = expr(r, e)
-      key = fresh()
-      {p ++ steps ++ [%{"$set" => %{key => value}}], [{key, kind, a} | extras]}
+    Enum.reduce(entries, {p, outputs}, fn
+      {:shared, path, filters, members}, {p, extras} ->
+        {keys, accumulators} =
+          Enum.map(members, fn {a, _, op} -> {{fresh(), :aggregates, a}, op} end) |> Enum.unzip()
+
+        group =
+          Enum.zip_with(keys, accumulators, fn {key, _, _}, op -> {key, op} end)
+          |> Map.new()
+          |> Map.put("_id", nil)
+
+        {_, prefix, _} = hd(members)
+        {steps, k} = lookup(r, path, prefix ++ [%{"$group" => group}], filters)
+
+        values =
+          Map.new(keys, fn {key, _, a} ->
+            {key,
+             %{
+               "$ifNull" => [
+                 %{"$arrayElemAt" => ["$" <> k <> "." <> key, 0]},
+                 literal(default(a))
+               ]
+             }}
+          end)
+
+        {p ++ steps ++ [%{"$set" => values}], keys ++ extras}
+
+      {kind, a, e}, {p, extras} ->
+        {steps, value} = expr(r, e)
+        key = fresh()
+        {p ++ steps ++ [%{"$set" => %{key => value}}], [{key, kind, a} | extras]}
+    end)
+  end
+
+  # Only merge identical input pipelines. Different filters, sorting or
+  # null handling must not alter the set of records seen by another aggregate.
+  defp aggregate_entries(_, [a]), do: [{:aggregates, a, a}]
+
+  defp aggregate_entries(r, aggs) do
+    aggs
+    |> Enum.group_by(fn a ->
+      if a.related? and !a.uniq? and a.kind not in [:custom, :list] do
+        {last, prefix} = List.pop_at(group(Info.related(r, a.relationship_path), a), -1)
+
+        if match?(%{"$group" => %{"value" => _}}, last),
+          do: {a.relationship_path, a.join_filters || %{}, prefix}
+      end
+    end)
+    |> Enum.flat_map(fn
+      {{path, filters, prefix}, [_, _ | _] = members} ->
+        dest = Info.related(r, path)
+
+        [
+          {:shared, path, filters,
+           Enum.map(members, fn a ->
+             {a, prefix, List.last(group(dest, a))["$group"]["value"]}
+           end)}
+        ]
+
+      {_, members} ->
+        Enum.map(members, &{:aggregates, &1, &1})
     end)
   end
 
@@ -378,9 +434,69 @@ defmodule AshMongoDB.Pipeline do
   defp conjuncts(e), do: [e]
 
   defp expression_filter(r, f) do
-    {steps, value} = expr(r, f)
+    {steps, value} = predicate(r, f)
     steps ++ [%{"$match" => %{"$expr" => value}}]
   end
+
+  defmodule Bound do
+    @moduledoc false
+    defstruct [:value]
+  end
+
+  # Bind each independent path once, even when the same child field occurs
+  # more than once inside an arithmetic or function expression.
+  defp predicate(r, %{__operator__?: true, operator: op, left: l, right: h} = e)
+       when op in [:==, :!=, :>, :<, :>=, :<=, :in] do
+    refs = Ash.Filter.list_refs(e)
+
+    paths =
+      refs
+      |> Enum.map(& &1.relationship_path)
+      |> Enum.reject(&(&1 == []))
+      |> Enum.uniq()
+
+    cond do
+      (is_struct(l, Ref) and is_struct(h, Ref)) or
+          Enum.any?(refs, &(!is_struct(&1.attribute, Ash.Resource.Attribute))) ->
+        expr(r, e)
+
+      !Enum.any?(paths, &many_path?(r, &1)) ->
+        expr(r, e)
+
+      length(paths) == 1 and
+          (match?(%Ref{relationship_path: [_ | _]}, l) or
+             match?(%Ref{relationship_path: [_ | _]}, h)) ->
+        expr(r, e)
+
+      true ->
+        bindings =
+          for path <- paths do
+            dest = Info.related(r, path)
+            {stages, key} = lookup(r, path, [])
+            {path, {dest, stages, key, "row" <> fresh()}}
+          end
+
+        by_path = Map.new(bindings)
+
+        mapped =
+          Ash.Filter.map(e, fn
+            %Ref{relationship_path: [_ | _] = path, attribute: %Ash.Resource.Attribute{} = a} ->
+              {dest, _, _, name} = Map.fetch!(by_path, path)
+              {:halt, %Bound{value: "$$" <> name <> "." <> Document.field(dest, a.name)}}
+
+            x ->
+              x
+          end)
+
+        {steps, v} = expr(r, mapped)
+
+        Enum.reduce(bindings, {steps, v}, fn {_, {_, stages, key, name}}, {p, value} ->
+          {stages ++ p, any_value(key, name, value)}
+        end)
+    end
+  end
+
+  defp predicate(r, e), do: expr(r, e)
 
   def expression(r, e), do: expr(r, e)
 
@@ -393,6 +509,7 @@ defmodule AshMongoDB.Pipeline do
 
   defp nullable(v), do: %{"$ifNull" => [v, nil]}
   defp literal(v), do: %{"$literal" => v}
+  defp expr(_, %Bound{value: value}), do: {[], value}
   defp expr(r, %Ash.Filter{expression: e}), do: expr(r, e)
   defp expr(r, %Ref{relationship_path: [], attribute: a}), do: field_expr(r, a)
 
@@ -721,7 +838,27 @@ defmodule AshMongoDB.Pipeline do
   defp cast(v, t) when is_map_key(@casts, t),
     do: %{"$convert" => %{"input" => v, "to" => Map.fetch!(@casts, t)}}
 
-  defp cast(v, _), do: v
+  defp cast(v, t)
+       when t in [
+              Ash.Type.Map,
+              Ash.Type.UUID,
+              Ash.Type.UUIDv7,
+              Ash.Type.Vector,
+              Ash.Type.Range,
+              AshMongoDB.Point,
+              AshMongoDB.ObjectId,
+              :any
+            ],
+       do: v
+
+  defp cast(v, {:array, _}), do: v
+
+  defp cast(v, t) do
+    if Ash.Type.composite?(t, []),
+      do: v,
+      else: raise(ArgumentError, "unsupported MongoDB cast to #{inspect(t)}")
+  end
+
   defp ci?(%Ref{attribute: %{type: Ash.Type.CiString}}), do: true
   defp ci?(%Ash.CiString{}), do: true
   defp ci?(_), do: false
@@ -1041,8 +1178,8 @@ defmodule AshMongoDB.Pipeline do
     p = filter(r, Map.get(q, :filter)) ++ sort(r, Map.get(q, :sort))
     {st, v} = if a.field, do: field_expr(r, a.field), else: {[], 1}
     skip_nil = if a.field && !a.include_nil?, do: filter_nil(v), else: []
-    distinct = if a.uniq?, do: [%{"$group" => %{"_id" => v}}], else: []
-    v = if a.uniq?, do: "$_id", else: v
+    distinct = if a.uniq? and a.kind != :list, do: [%{"$group" => %{"_id" => v}}], else: []
+    v = if distinct != [], do: "$_id", else: nullable(v)
 
     op =
       case a.kind do
@@ -1063,7 +1200,26 @@ defmodule AshMongoDB.Pipeline do
           %{("$" <> to_string(kind)) => v}
       end
 
-    p ++ st ++ skip_nil ++ distinct ++ [%{"$group" => %{"_id" => nil, "value" => op}}]
+    stages = p ++ st ++ skip_nil ++ distinct ++ [%{"$group" => %{"_id" => nil, "value" => op}}]
+
+    if a.uniq? and a.kind == :list do
+      # Grouping on the value before $push loses the requested sort order.
+      fold = %{
+        "input" => "$value",
+        "initialValue" => [],
+        "in" => %{
+          "$cond" => [
+            %{"$in" => ["$$this", "$$value"]},
+            "$$value",
+            %{"$concatArrays" => ["$$value", ["$$this"]]}
+          ]
+        }
+      }
+
+      stages ++ [%{"$set" => %{"value" => %{"$reduce" => fold}}}]
+    else
+      stages
+    end
   end
 
   defp filter_nil(v), do: [%{"$match" => %{"$expr" => %{"$ne" => [nullable(v), nil]}}}]

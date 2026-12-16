@@ -61,5 +61,7 @@ defmodule JoinedWriteTest do
              Ash.read!(Ash.Query.filter(Author, following.posts.likes > following.score))
 
     assert [] = Ash.read!(Ash.Query.filter(Author, posts.likes > following.score))
+    assert [%{name: "a"}] = Ash.read!(Ash.Query.filter(Author, posts.likes + 4 > following.score))
+    assert [] = Ash.read!(Ash.Query.filter(Author, posts.likes + 2 > following.score))
   end
 end
