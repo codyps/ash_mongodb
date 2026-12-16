@@ -15,6 +15,8 @@ defmodule TestDomain do
     resource(CatalogItem)
     resource(FastItem)
     resource(Place)
+    resource(Folder)
+    resource(FolderItem)
   end
 end
 
@@ -600,5 +602,57 @@ defmodule Place do
   actions do
     default_accept([:title, :point])
     defaults([:read, :create, :update, :destroy])
+  end
+end
+
+defmodule Folder do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("folders")
+    on_delete(items: :cascade, bookmarks: :restrict)
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+  end
+
+  relationships do
+    has_many :items, FolderItem do
+      destination_attribute(:folder_id)
+    end
+
+    has_many :bookmarks, FolderItem do
+      destination_attribute(:bookmark_id)
+    end
+  end
+
+  actions do
+    defaults([:read, :create, :destroy])
+  end
+end
+
+defmodule FolderItem do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("folder_items")
+    references([:folder, :bookmark])
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+  end
+
+  relationships do
+    belongs_to(:folder, Folder, public?: true)
+    belongs_to(:bookmark, Folder, public?: true)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :update, :destroy])
   end
 end

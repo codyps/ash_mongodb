@@ -1,7 +1,7 @@
 defmodule AshMongoDB.DataLayer do
   @moduledoc "Ash data layer for resources stored in a MongoDB replica set."
   @behaviour Ash.DataLayer
-  alias AshMongoDB.{Pipeline, Document, Connection, Operation, WriteResult, Temporal}
+  alias AshMongoDB.{Pipeline, Document, Connection, Operation, WriteResult, Temporal, Integrity}
   alias Ash.Resource.Info
   alias Ash.Actions.Helpers.Bulk
 
@@ -12,6 +12,8 @@ defmodule AshMongoDB.DataLayer do
       collection: [type: :string, required: true],
       track_updates?: [type: :boolean, default: true],
       validate_documents?: [type: :boolean, default: false],
+      references: [type: {:list, :atom}, default: []],
+      on_delete: [type: :keyword_list, default: []],
       previous_values: [type: {:list, :atom}, default: []],
       indexes: [type: {:list, :keyword_list}, default: []]
     ]
@@ -190,6 +192,12 @@ defmodule AshMongoDB.DataLayer do
     if in_transaction?(q.resource),
       do: :ok,
       else: {:error, ArgumentError.exception(":for_update requires an active Ash transaction")}
+  end
+
+  @doc false
+  def lock_parent(r, c, row) do
+    unless in_transaction?(r), do: raise(ArgumentError, "reference checks require a transaction")
+    lock_rows(%{resource: r, tenant: c.tenant, to_tenant: c.to_tenant, timeout: c.timeout}, [row])
   end
 
   defp lock_rows(%{lock: nil}, _), do: :ok
@@ -391,11 +399,21 @@ defmodule AshMongoDB.DataLayer do
   end
 
   defp insert(r, d, c, op) do
-    if Info.temporal?(r) do
-      atomic(r, fn -> Temporal.insert(r, c, d, op) end)
-    else
-      with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
-           do: {:ok, WriteResult.load(r, op, nil, d, c)}
+    cond do
+      Integrity.enabled?(r, op) ->
+        atomic(r, fn ->
+          :ok = Integrity.check(r, c, d)
+
+          with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
+               do: {:ok, WriteResult.load(r, op, nil, d, c)}
+        end)
+
+      Info.temporal?(r) ->
+        atomic(r, fn -> Temporal.insert(r, c, d, op) end)
+
+      true ->
+        with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
+             do: {:ok, WriteResult.load(r, op, nil, d, c)}
     end
   end
 
@@ -424,7 +442,8 @@ defmodule AshMongoDB.DataLayer do
             ) ->
           insert(r, d, c, :upsert)
 
-        Info.temporal?(r) or not is_nil(c.filter) or c.atomics != [] or
+        Integrity.enabled?(r, :upsert) or Info.temporal?(r) or not is_nil(c.filter) or
+          c.atomics != [] or
             not is_nil(identity && identity.where) ->
           atomic(r, fn -> conflict_upsert(r, c, keys, d, match, identity && identity.where) end)
 
@@ -466,7 +485,7 @@ defmodule AshMongoDB.DataLayer do
 
           # Compare the stored result of atomic expressions, including expressions
           # that evaluate back to their original value. Ignore lookup scratch fields.
-          if Info.temporal?(r) or joined?(r, changeset) do
+          if Integrity.enabled?(r, :upsert) or Info.temporal?(r) or joined?(r, changeset) do
             with {:ok, [row]} <-
                    snapshot_write(
                      r,
@@ -578,7 +597,8 @@ defmodule AshMongoDB.DataLayer do
     fields = Enum.map(keys, &Document.field(r, &1))
 
     simple =
-      !Info.temporal?(r) && keys != [] && !(identity && identity.where) &&
+      !Integrity.enabled?(r, :upsert) && !Info.temporal?(r) && keys != [] &&
+        !(identity && identity.where) &&
         Enum.all?(cs, fn c ->
           is_nil(c.filter) and c.atomics == [] and c.create_atomics == [] and
             Enum.all?(keys, fn key ->
@@ -634,7 +654,9 @@ defmodule AshMongoDB.DataLayer do
   end
 
   defp create_batch(r, cs, o) do
-    if Info.temporal?(r), do: ordered(cs, &create(r, &1)), else: insert_batch(r, cs, o)
+    if Integrity.enabled?(r, :create) or Info.temporal?(r),
+      do: ordered(cs, &create(r, &1)),
+      else: insert_batch(r, cs, o)
   end
 
   defp ordered(cs, fun) do
@@ -695,7 +717,7 @@ defmodule AshMongoDB.DataLayer do
   # Ash groups inputs by their shared guard and atomic expressions. Resolve
   # guarded targets in the transaction before changing any guard fields.
   defp update_batch(r, cs, o) do
-    if Info.temporal?(r) || Enum.any?(cs, &joined?(r, &1)),
+    if Integrity.enabled?(r, :update) || Info.temporal?(r) || Enum.any?(cs, &joined?(r, &1)),
       do: ordered(cs, &update(r, &1)),
       else: update_documents(r, cs, o)
   end
@@ -829,12 +851,20 @@ defmodule AshMongoDB.DataLayer do
         indexed = Map.new(List.flatten(groups), &{&1["_id"], &1})
         rows = Enum.map(ids, &Map.fetch!(indexed, &1))
 
-        if Info.temporal?(r) do
-          ordered(rows, fn %{"before" => old, "fields" => values} ->
-            Temporal.revise(r, c, old, Map.merge(old, values), kind)
-          end)
-        else
-          write_values(r, c, kind, rows)
+        cond do
+          kind == :destroy and Integrity.enabled?(r, kind) ->
+            ordered(rows, &Integrity.delete(r, c, &1["before"]))
+
+          Info.temporal?(r) ->
+            ordered(rows, fn %{"before" => old, "fields" => values} ->
+              Temporal.revise(r, c, old, Map.merge(old, values), kind)
+            end)
+
+          true ->
+            if Integrity.enabled?(r, kind),
+              do: Enum.each(rows, &Integrity.check(r, c, Map.merge(&1["before"], &1["fields"])))
+
+            write_values(r, c, kind, rows)
         end
       end
     end
@@ -863,7 +893,7 @@ defmodule AshMongoDB.DataLayer do
 
   defp single(kind, r, c) do
     cond do
-      Info.temporal?(r) or (kind == :update and joined?(r, c)) ->
+      Integrity.enabled?(r, kind) or Info.temporal?(r) or (kind == :update and joined?(r, c)) ->
         match =
           Map.merge(tenant_filter(c), Document.dump(r, Map.take(c.data, Info.primary_key(r))))
 
@@ -901,7 +931,7 @@ defmodule AshMongoDB.DataLayer do
 
   defp write_query(kind, q, c, r, o) do
     cond do
-      Info.temporal?(r) or (kind == :update and joined?(r, c)) ->
+      Integrity.enabled?(r, kind) or Info.temporal?(r) or (kind == :update and joined?(r, c)) ->
         atomic(r, fn ->
           c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
           at = c.as_of || q.as_of || DateTime.utc_now()
