@@ -386,7 +386,7 @@ defmodule AshMongoDB.DataLayer do
 
       cond do
         identity && identity.nils_distinct? && Enum.any?(match, fn {_, v} -> is_nil(v["$eq"]) end) ->
-          insert(r, d, c)
+          upsert_insert(r, d, c)
 
         identity && identity.where &&
             !Ash.Expr.eval!(identity.where,
@@ -394,7 +394,7 @@ defmodule AshMongoDB.DataLayer do
               record: Document.load(r, d),
               domain: c.domain
             ) ->
-          insert(r, d, c)
+          upsert_insert(r, d, c)
 
         not is_nil(c.filter) or c.atomics != [] or not is_nil(identity && identity.where) ->
           atomic(r, fn -> conflict_upsert(r, c, keys, d, match, identity && identity.where) end)
@@ -403,6 +403,14 @@ defmodule AshMongoDB.DataLayer do
           do_upsert(r, c, keys, d, match)
       end
     end)
+  end
+
+  defp upsert_insert(r, d, c) do
+    with {:ok, record} <- insert(r, d, c), do: {:ok, upsert_metadata(record, :create, true)}
+  end
+
+  defp upsert_metadata(record, action, changed?) do
+    Ash.Resource.set_metadata(record, %{upsert_action: action, upsert_changed?: changed?})
   end
 
   defp upsert_fields(r, c, keys) do
@@ -423,8 +431,7 @@ defmodule AshMongoDB.DataLayer do
     with {:ok, docs} <- fetch(r, p, c) do
       case docs do
         [] ->
-          with {:ok, record} <- insert(r, d, c),
-               do: {:ok, Ash.Resource.put_metadata(record, :upsert_action, :create)}
+          upsert_insert(r, d, c)
 
         [%{"__ash_apply" => true} = doc] ->
           changeset = %{
@@ -435,14 +442,33 @@ defmodule AshMongoDB.DataLayer do
               atomics: Enum.map(c.atomics, fn {name, e} -> {name, incoming(r, e, d)} end)
           }
 
-          with {:ok, record} <- update(r, changeset),
-               do: {:ok, Ash.Resource.put_metadata(record, :upsert_action, :update)}
+          # Compare the stored result of atomic expressions, including expressions
+          # that evaluate back to their original value. Ignore lookup scratch fields.
+          with {:ok, res} <- modify(r, changeset, selector(r, changeset)) do
+            if res.value do
+              fields =
+                Enum.map(
+                  Map.keys(changeset.attributes) ++ Keyword.keys(changeset.atomics),
+                  &Document.field(r, &1)
+                )
+
+              changed? = Map.take(doc, fields) !== Map.take(res.value, fields)
+              {:ok, upsert_metadata(Document.load(r, res.value), :update, changed?)}
+            else
+              stale(r, changeset)
+            end
+          end
 
         [doc] ->
           guard = Document.dump(r, Ash.Actions.Helpers.upsert_tenant_filter(c) || [])
 
           if Map.take(doc, Map.keys(guard)) == guard,
-            do: {:ok, Ash.Resource.put_metadata(Document.load(r, doc), :upsert_skipped, true)},
+            do:
+              {:ok,
+               Ash.Resource.set_metadata(Document.load(r, doc), %{
+                 upsert_skipped: true,
+                 upsert_changed?: false
+               })},
             else: stale(r, c)
 
         _ ->
@@ -468,12 +494,22 @@ defmodule AshMongoDB.DataLayer do
              source(r),
              match,
              update,
-             [upsert: true, return_document: :after] ++ opts(r, c)
+             [upsert: true, return_document: :before] ++ opts(r, c)
            ) do
-      action = if res.updated_existing, do: :update, else: :create
-      {:ok, Ash.Resource.put_metadata(Document.load(r, res.value), :upsert_action, action)}
+      # This path only emits literal $set and $setOnInsert assignments. The
+      # atomic pre-image gives us both the outcome and the resulting document
+      # without racing a second read. Normalize dates, map keys and BSON types.
+      if res.updated_existing do
+        doc = Map.merge(res.value, bson_document(update["$set"]))
+        {:ok, upsert_metadata(Document.load(r, doc), :update, doc !== res.value)}
+      else
+        doc = bson_document(Map.merge(update["$setOnInsert"], update["$set"]))
+        {:ok, upsert_metadata(Document.load(r, doc), :create, true)}
+      end
     end
   end
+
+  defp bson_document(doc), do: doc |> BSON.encode() |> BSON.decode()
 
   defp upsert_update(r, c, keys, d) do
     set = Document.dump(r, upsert_fields(r, c, keys))
@@ -539,24 +575,28 @@ defmodule AshMongoDB.DataLayer do
           [q: Map.take(doc, fields), u: upsert_update(r, c, keys, doc), upsert: true]
         end)
 
-      with {:ok, res} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))) do
-        if o[:return_records?] do
-          matches = Enum.map(updates, & &1[:q])
+      if o[:return_records?] do
+        # Mongo.update reports only the batch's total modified count. Read
+        # both snapshots in this transaction to attribute changes per input.
+        matches = Enum.map(updates, & &1[:q])
+        pipeline = [%{"$match" => %{"$or" => matches}}]
 
-          with {:ok, docs} <- fetch(r, [%{"$match" => %{"$or" => matches}}], hd(cs)) do
-            by_key = Map.new(docs, &{Map.take(&1, fields), &1})
-            inserted = MapSet.new(res.upserted_ids)
+        with {:ok, before} <- fetch(r, pipeline, hd(cs)),
+             {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))),
+             {:ok, docs} <- fetch(r, pipeline, hd(cs)) do
+          previous = Map.new(before, &{Map.take(&1, fields), &1})
+          current = Map.new(docs, &{Map.take(&1, fields), &1})
 
-            {:ok,
-             Enum.map(matches, fn match ->
-               doc = Map.fetch!(by_key, match)
-               action = if MapSet.member?(inserted, doc["_id"]), do: :create, else: :update
-               Ash.Resource.put_metadata(Document.load(r, doc), :upsert_action, action)
-             end)}
-          end
-        else
-          {:ok, []}
+          {:ok,
+           Enum.map(matches, fn match ->
+             doc = Map.fetch!(current, match)
+             old = previous[match]
+             action = if is_nil(old), do: :create, else: :update
+             upsert_metadata(Document.load(r, doc), action, doc !== old)
+           end)}
         end
+      else
+        with {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))), do: {:ok, []}
       end
     else
       # Repeated keys and guarded expressions must observe earlier writes.

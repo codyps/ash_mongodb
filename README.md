@@ -114,6 +114,32 @@ MongoDB duplicate key errors (11000) map to Ash validation errors. A primary key
 
 Subscribe to `[:ash_mongodb, :operation, :stop]` with `:telemetry.attach/4`. The duration is in native time units. Metadata includes `:resource`, `:operation` and `:status` (`:ok` or `:error`). The span also emits `:start` and `:exception` events. Bulk operations can contain nested spans. Avoid summing their durations.
 
+## Did the upsert change anything?
+
+Read `AshMongoDB.upsert_changed?/1` on the record returned by the write. The data layer sets `Ash.Resource.get_metadata(record, :upsert_changed?)` on that result. It keeps Ash's existing `:upsert_action` and `:upsert_skipped` metadata.
+
+```elixir
+record =
+  MyApp.Counter
+  |> Ash.Changeset.for_create(:create, %{score: 10})
+  |> Ash.Changeset.force_change_attribute(:id, id)
+  |> Ash.create!(upsert?: true, upsert_fields: [:score])
+
+AshMongoDB.upsert_changed?(record)
+```
+
+| Outcome | `upsert_changed?` | Other metadata |
+|---|---|---|
+| Inserted | `true` | `upsert_action: :create` |
+| Matched and changed a stored value | `true` | `upsert_action: :update` |
+| Matched with identical stored values | `false` | `upsert_action: :update` |
+| Condition skipped the write and returned the existing record | `false` | `upsert_skipped: true` |
+| Fresh read or ordinary create | `nil` | No upsert outcome |
+
+Only fields actually written count. An updated timestamp counts as a change. An atomic increment by zero does not change an existing integer. The flag describes this document write, excluding related writes and any later rollback of an enclosing transaction. It is never stored in MongoDB.
+
+For bulk upserts, request `return_records?: true` and check each record. Use `sorted?: true` to keep input order and `return_skipped_upsert?: true` to include skipped records. For repeated keys the flag describes each input in sequence, even if Ash reloads the final values for that key. Grouped upserts returning records read the previous values once per batch inside the write transaction. MongoDB's batch modified count alone cannot identify which inputs changed.
+
 ## Conditional and atomic upserts
 
 A field reference reads the persisted value. `upsert_conflict(:amount)` reads the incoming value. These examples are separate create actions on the `Entry` resource in the tests.

@@ -3,6 +3,16 @@ defmodule AshMongoDB do
   alias AshMongoDB.{Connection, DataLayer, Pipeline}
 
   @doc """
+  Whether this upsert inserted a document or changed a stored value.
+
+  Returns false for an unchanged match or a returned skipped upsert, and nil
+  for records without an upsert outcome. Check the returned record before
+  reloading it. Bulk upserts need `return_records?: true`.
+  """
+  @spec upsert_changed?(Ash.Resource.Record.t()) :: boolean() | nil
+  def upsert_changed?(record), do: Ash.Resource.get_metadata(record, :upsert_changed?)
+
+  @doc """
   Preserve combined branches through Ash's standalone aggregate dispatch.
   Call after building the combination and before Ash.count/2, Ash.sum/3 or
   Ash.aggregate/3. The outer query still runs through Ash aggregate actions.
