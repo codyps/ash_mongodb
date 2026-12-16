@@ -1,0 +1,159 @@
+defmodule AshMongoDB.WriteResult do
+  @moduledoc """
+  The outcome of a single document write. Counts are per document. An insert
+  has no matched or modified rows. A skipped upsert matched a document but
+  did not modify it. Nil denotes information the adapter could not observe.
+  """
+  alias Ash.Resource.Info
+  alias AshMongoDB.Document
+
+  defstruct [
+    :operation,
+    :outcome,
+    :changed?,
+    :changed_fields,
+    :previous_values,
+    :matched_count,
+    :modified_count,
+    :deleted_count,
+    :inserted_id,
+    :acknowledged?,
+    :skip_reason,
+    :input_index
+  ]
+
+  @type t :: %__MODULE__{}
+  @outcomes [:inserted, :updated, :unchanged, :skipped, :deleted]
+
+  @doc false
+  def load(r, operation, before, current, c, extras \\ []) do
+    record = Document.load(r, current || before, extras)
+
+    fields =
+      for a <- Info.attributes(r),
+          key = Document.field(r, a.name),
+          Map.fetch(before || %{}, key) !== Map.fetch(current || %{}, key),
+          do: a
+
+    outcome =
+      cond do
+        operation == :skip -> :skipped
+        is_nil(before) -> :inserted
+        is_nil(current) -> :deleted
+        fields == [] -> :unchanged
+        true -> :updated
+      end
+
+    operation = if operation == :skip, do: :upsert, else: operation
+    protected = Info.protected_fields(r)
+
+    visible =
+      Enum.filter(fields, fn attr ->
+        attr.public? and !attr.sensitive? and attr.name not in protected and
+          (is_nil(c.select) or attr.name in c.select or attr.primary_key?)
+      end)
+
+    allowed = Spark.Dsl.Extension.get_opt(r, [:mongodb], :previous_values, [])
+
+    previous =
+      if before && allowed != [] do
+        for a <- visible,
+            a.name in allowed,
+            key = Document.field(r, a.name),
+            Map.has_key?(before, key),
+            into: %{},
+            do: {a.name, Document.cast(a, before[key])}
+      end
+
+    names = Enum.map(visible, & &1.name)
+
+    result = %__MODULE__{
+      operation: operation,
+      outcome: outcome,
+      changed?: outcome not in [:unchanged, :skipped],
+      changed_fields: names,
+      previous_values: previous,
+      matched_count: if(outcome == :inserted, do: 0, else: 1),
+      modified_count: if(outcome == :updated, do: 1, else: 0),
+      deleted_count: if(outcome == :deleted, do: 1, else: 0),
+      inserted_id: if(outcome == :inserted, do: inserted_id(r, record, names)),
+      acknowledged?: true,
+      skip_reason: if(outcome == :skipped, do: :condition_not_met)
+    }
+
+    metadata =
+      case {operation, outcome} do
+        {:upsert, :skipped} ->
+          %{upsert_changed?: false, upsert_skipped: true}
+
+        {:upsert, _} ->
+          %{
+            upsert_changed?: result.changed?,
+            upsert_action: if(outcome == :inserted, do: :create, else: :update)
+          }
+
+        _ ->
+          %{}
+      end
+
+    Ash.Resource.set_metadata(record, Map.put(metadata, :write_result, result))
+  end
+
+  defp inserted_id(r, record, names) do
+    keys = Info.primary_key(r)
+
+    if keys -- names == [] do
+      case keys do
+        [key] -> Map.fetch!(record, key)
+        _ -> Map.take(record, keys)
+      end
+    end
+  end
+
+  @doc false
+  def get(record) do
+    metadata = record.__metadata__ || %{}
+
+    result =
+      case {record.__meta__.state, metadata[:write_result]} do
+        {:deleted, %__MODULE__{outcome: :deleted} = deleted} ->
+          deleted
+
+        {:deleted, _} ->
+          # Ash's non-query destroy callback returns :ok and Ash reuses its input.
+          if Info.data_layer(record.__struct__) == AshMongoDB.DataLayer do
+            %__MODULE__{
+              operation: :destroy,
+              outcome: :deleted,
+              changed?: true,
+              deleted_count: 1,
+              matched_count: 1,
+              modified_count: 0,
+              acknowledged?: true
+            }
+          end
+
+        {_, result} ->
+          result
+      end
+
+    if result do
+      index =
+        metadata[:bulk_create_index] || metadata[:bulk_update_index] ||
+          metadata[:bulk_destroy_index]
+
+      %{result | input_index: index}
+    end
+  end
+
+  @doc false
+  def summary(%Ash.BulkResult{records: rows, error_count: errors}) do
+    if is_list(rows) and Enum.all?(rows, &get/1) do
+      counts = Enum.frequencies_by(rows, &get(&1).outcome)
+      Map.merge(Map.new(@outcomes, &{&1, 0}), counts)
+    else
+      Map.new(@outcomes, &{&1, nil})
+    end
+    |> Map.put(:failed, errors)
+  end
+end

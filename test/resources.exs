@@ -41,6 +41,7 @@ defmodule Author do
   mongodb do
     repo(TestRepo)
     collection("authors")
+    previous_values([:score])
   end
 
   attributes do

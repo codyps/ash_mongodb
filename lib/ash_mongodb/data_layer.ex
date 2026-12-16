@@ -1,7 +1,7 @@
 defmodule AshMongoDB.DataLayer do
   @moduledoc "Ash data layer for resources stored in a MongoDB replica set."
   @behaviour Ash.DataLayer
-  alias AshMongoDB.{Pipeline, Document, Connection, Operation}
+  alias AshMongoDB.{Pipeline, Document, Connection, Operation, WriteResult}
   alias Ash.Resource.Info
   alias Ash.Actions.Helpers.Bulk
 
@@ -10,6 +10,7 @@ defmodule AshMongoDB.DataLayer do
     schema: [
       repo: [type: :atom, required: true],
       collection: [type: :string, required: true],
+      previous_values: [type: {:list, :atom}, default: []],
       indexes: [type: {:list, :keyword_list}, default: []]
     ]
   }
@@ -362,13 +363,13 @@ defmodule AshMongoDB.DataLayer do
 
   def create(r, c) do
     Operation.run(r, :create, fn ->
-      insert(r, document(r, c), c)
+      insert(r, document(r, c), c, :create)
     end)
   end
 
-  defp insert(r, d, c) do
+  defp insert(r, d, c, op) do
     with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
-         do: {:ok, Document.load(r, d)}
+         do: {:ok, WriteResult.load(r, op, nil, d, c)}
   end
 
   def upsert(r, c, keys, identity \\ nil) do
@@ -386,7 +387,7 @@ defmodule AshMongoDB.DataLayer do
 
       cond do
         identity && identity.nils_distinct? && Enum.any?(match, fn {_, v} -> is_nil(v["$eq"]) end) ->
-          upsert_insert(r, d, c)
+          insert(r, d, c, :upsert)
 
         identity && identity.where &&
             !Ash.Expr.eval!(identity.where,
@@ -394,7 +395,7 @@ defmodule AshMongoDB.DataLayer do
               record: Document.load(r, d),
               domain: c.domain
             ) ->
-          upsert_insert(r, d, c)
+          insert(r, d, c, :upsert)
 
         not is_nil(c.filter) or c.atomics != [] or not is_nil(identity && identity.where) ->
           atomic(r, fn -> conflict_upsert(r, c, keys, d, match, identity && identity.where) end)
@@ -403,14 +404,6 @@ defmodule AshMongoDB.DataLayer do
           do_upsert(r, c, keys, d, match)
       end
     end)
-  end
-
-  defp upsert_insert(r, d, c) do
-    with {:ok, record} <- insert(r, d, c), do: {:ok, upsert_metadata(record, :create, true)}
-  end
-
-  defp upsert_metadata(record, action, changed?) do
-    Ash.Resource.set_metadata(record, %{upsert_action: action, upsert_changed?: changed?})
   end
 
   defp upsert_fields(r, c, keys) do
@@ -431,7 +424,7 @@ defmodule AshMongoDB.DataLayer do
     with {:ok, docs} <- fetch(r, p, c) do
       case docs do
         [] ->
-          upsert_insert(r, d, c)
+          insert(r, d, c, :upsert)
 
         [%{"__ash_apply" => true} = doc] ->
           changeset = %{
@@ -446,14 +439,7 @@ defmodule AshMongoDB.DataLayer do
           # that evaluate back to their original value. Ignore lookup scratch fields.
           with {:ok, res} <- modify(r, changeset, selector(r, changeset)) do
             if res.value do
-              fields =
-                Enum.map(
-                  Map.keys(changeset.attributes) ++ Keyword.keys(changeset.atomics),
-                  &Document.field(r, &1)
-                )
-
-              changed? = Map.take(doc, fields) !== Map.take(res.value, fields)
-              {:ok, upsert_metadata(Document.load(r, res.value), :update, changed?)}
+              {:ok, WriteResult.load(r, :upsert, doc, res.value, c)}
             else
               stale(r, changeset)
             end
@@ -463,12 +449,7 @@ defmodule AshMongoDB.DataLayer do
           guard = Document.dump(r, Ash.Actions.Helpers.upsert_tenant_filter(c) || [])
 
           if Map.take(doc, Map.keys(guard)) == guard,
-            do:
-              {:ok,
-               Ash.Resource.set_metadata(Document.load(r, doc), %{
-                 upsert_skipped: true,
-                 upsert_changed?: false
-               })},
+            do: {:ok, WriteResult.load(r, :skip, doc, doc, c)},
             else: stale(r, c)
 
         _ ->
@@ -501,10 +482,10 @@ defmodule AshMongoDB.DataLayer do
       # without racing a second read. Normalize dates, map keys and BSON types.
       if res.updated_existing do
         doc = Map.merge(res.value, bson_document(update["$set"]))
-        {:ok, upsert_metadata(Document.load(r, doc), :update, doc !== res.value)}
+        {:ok, WriteResult.load(r, :upsert, res.value, doc, c)}
       else
         doc = bson_document(Map.merge(update["$setOnInsert"], update["$set"]))
-        {:ok, upsert_metadata(Document.load(r, doc), :create, true)}
+        {:ok, WriteResult.load(r, :upsert, nil, doc, c)}
       end
     end
   end
@@ -588,11 +569,10 @@ defmodule AshMongoDB.DataLayer do
           current = Map.new(docs, &{Map.take(&1, fields), &1})
 
           {:ok,
-           Enum.map(matches, fn match ->
+           Enum.zip_with(matches, cs, fn match, c ->
              doc = Map.fetch!(current, match)
              old = previous[match]
-             action = if is_nil(old), do: :create, else: :update
-             upsert_metadata(Document.load(r, doc), action, doc !== old)
+             WriteResult.load(r, :upsert, old, doc, c)
            end)}
         end
       else
@@ -617,7 +597,11 @@ defmodule AshMongoDB.DataLayer do
     docs = Enum.map(cs, &document(r, &1))
 
     with {:ok, _} <- Mongo.insert_many(repo(r), source(r), docs, opts(r, hd(cs))) do
-      {:ok, if(o[:return_records?], do: Enum.map(docs, &Document.load(r, &1)), else: [])}
+      {:ok,
+       if(o[:return_records?],
+         do: Enum.zip_with(docs, cs, &WriteResult.load(r, :create, nil, &1, &2)),
+         else: []
+       )}
     end
   end
 

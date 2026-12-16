@@ -2,6 +2,31 @@ defmodule AshMongoDB do
   @moduledoc "Combined aggregates and inspection helpers for MongoDB queries."
   alias AshMongoDB.{Connection, DataLayer, Pipeline}
 
+  @doc "Return per-document write metadata, or nil for an ordinary read."
+  defdelegate write_result(record), to: AshMongoDB.WriteResult, as: :get
+
+  @doc "The document outcome, or nil when unavailable."
+  def outcome(record), do: with(%{} = result <- write_result(record), do: result.outcome)
+
+  @doc "Whether the write changed the stored document."
+  def changed?(record), do: with(%{} = result <- write_result(record), do: result.changed?)
+
+  @doc "Whether a visible attribute changed. Returns nil when unknown or hidden."
+  def changed?(record, field) do
+    with %{changed_fields: fields} when is_list(fields) <- write_result(record),
+         %{public?: true, sensitive?: false} <-
+           Ash.Resource.Info.attribute(record.__struct__, field),
+         false <- field in Ash.Resource.Info.protected_fields(record.__struct__),
+         true <- Ash.Resource.selected?(record, field) do
+      field in fields
+    else
+      _ -> nil
+    end
+  end
+
+  @doc "Count returned document outcomes and report the Ash bulk error count."
+  defdelegate bulk_summary(result), to: AshMongoDB.WriteResult, as: :summary
+
   @doc """
   Whether this upsert inserted a document or changed a stored value.
 
