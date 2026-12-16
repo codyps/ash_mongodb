@@ -1,6 +1,6 @@
 # Getting started
 
-Add `{:ash_mongodb, "~> 0.1.0"}` for the first published release. To try the features described here before the next release, use `{:ash_mongodb, github: "codyps/ash_mongodb", branch: "main"}` and commit your lockfile. Use a MongoDB replica set and a connection URL specifying your database. From a checkout, try the [inventory example](https://github.com/codyps/ash_mongodb/blob/main/examples/inventory.exs).
+Add `{:ash_mongodb, "~> 0.2.0"}` to your dependencies and run `mix deps.get`. Use a MongoDB replica set and a connection URL specifying your database. From a checkout, try the [inventory example](https://github.com/codyps/ash_mongodb/blob/v0.2.0/examples/inventory.exs).
 
 ```sh
 MONGODB_URL='mongodb://127.0.0.1:27019/shop?replicaSet=rs0' mix run examples/inventory.exs

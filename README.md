@@ -1,6 +1,6 @@
 # ash_mongodb
 
-An Elixir data layer for Ash 3, backed by `mongodb_driver`. This initial release was tested with Elixir 1.18.4, OTP 27, Ash 3.42.1, mongodb_driver 1.6.4 and MongoDB 7.0.14 on a single-node replica set.
+An Elixir data layer for Ash 3, backed by `mongodb_driver`. Version 0.2.0 was tested with Elixir 1.18.4, OTP 27, Ash 3.42.1, mongodb_driver 1.6.4 and MongoDB 7.0.14 on a single-node replica set.
 
 ## AshPostgres feature comparison
 
@@ -43,7 +43,7 @@ For an existing test replica set, set `MONGODB_URL` instead. Its default is `mon
 
 ## Use in an application
 
-See the [installation and discovery guide](guides/getting-started.md) and [runnable example](examples/inventory.exs). Add `{:ash_mongodb, "~> 0.1.0"}` for the initial release or use a path dependency for unreleased functionality. Add a named driver topology to the application supervisor.
+See the [installation and discovery guide](guides/getting-started.md) and [runnable example](examples/inventory.exs). Add `{:ash_mongodb, "~> 0.2.0"}` to your dependencies. Add a named driver topology to the application supervisor.
 
 ```elixir
 {Mongo, name: MyApp.Mongo, url: System.fetch_env!("MONGODB_URL")}
@@ -410,11 +410,11 @@ The [release workflow](https://github.com/codyps/ash_mongodb/actions/workflows/r
 
 ### Later releases
 
-Update `@version` in `mix.exs` and merge the change into main. From the exact release commit, create and push the matching tag. For example, for version 0.1.1 run the following commands.
+Update `@version` in `mix.exs` and merge the change into main. From the exact release commit, create and push the matching tag. For example, for version 0.2.1 run the following commands.
 
 ```sh
-git tag -a v0.1.1 -m "Release 0.1.1"
-git push origin refs/tags/v0.1.1
+git tag -a v0.2.1 -m "Release 0.2.1"
+git push origin refs/tags/v0.2.1
 ```
 
 The workflow verifies main ancestry and version equality, checks the Hex registry, builds package and documentation, and runs the complete integration suite. Only the publish job can request an OIDC token. The GitHub environment `hexpm` allows deployments from tags matching `v*` only. Keep release tag creation restricted to trusted maintainers. For an additional human approval step, enable staged publishing on Hex. If publication fails, check the registry and rerun the failed tag workflow after resolving the cause. The workflow never uses `--replace`.
