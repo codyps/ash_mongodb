@@ -9,10 +9,16 @@ defmodule AshMongoDB.DataLayer do
     name: :mongodb,
     schema: [
       repo: [type: :atom, required: true],
-      collection: [type: :string, required: true]
+      collection: [type: :string, required: true],
+      indexes: [type: {:list, :keyword_list}, default: []]
     ]
   }
   use Spark.Dsl.Extension, sections: [@mongo]
+
+  def codegen(args), do: Mix.Tasks.AshMongodb.GenerateMigrations.run(args)
+  def migrate(args), do: Mix.Tasks.AshMongodb.Migrate.run(args)
+  def setup(args), do: migrate(args)
+  def rollback(args), do: Mix.Tasks.AshMongodb.Rollback.run(args)
 
   defdelegate repo(r), to: Connection
   def source(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection)

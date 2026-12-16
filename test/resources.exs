@@ -152,6 +152,7 @@ defmodule Post do
   mongodb do
     repo(TestRepo)
     collection("posts")
+    indexes([[name: "by_author", key: [author_id: 1, likes: -1]]])
   end
 
   attributes do

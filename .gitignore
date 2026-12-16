@@ -6,3 +6,4 @@ erl_crash.dump
 
 /bench/deps/
 /bench/_build/
+/tmp/

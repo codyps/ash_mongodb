@@ -124,6 +124,25 @@ The adapter supports Ash's async engine. Set a driver timeout in milliseconds gl
 
 ## Indexes and data migrations
 
+### Generated index migrations
+
+Declare additional indexes inside `mongodb do` using stored field names, for example `indexes([[name: "by_author", key: [author_id: 1, likes: -1]]])`. Identity indexes are included automatically. With `:ash_domains` configured, run
+
+```sh
+mix ash_mongodb.generate_migrations add_author_index --dry-run
+mix ash_mongodb.generate_migrations add_author_index
+mix ash_mongodb.generate_migrations --check
+mix ash_mongodb.status
+mix ash_mongodb.migrate
+mix ash_mongodb.rollback --resource MyApp.Post
+```
+
+Commit the generated Elixir snapshots under `priv/ash_mongodb`. Treat them as trusted application code. The check fails on missing additions and the runner rejects changes to applied snapshots. You can limit discovery with `--resource MyApp.Post` or `--domains MyApp.Domain` and override the directory with `--path`. Ash's `ash.codegen`, `ash.setup` and `ash.migrate` also call the adapter. Run status and migration commands separately with `--tenant alpha` for each context tenant. The CLI treats tenant identifiers as strings.
+
+Only additions are generated. Plan index replacements, removals and document transformations manually. Rollback reverses the latest applied snapshot for one resource and preserves indexes that predate that migration. Run one migrator at a time with no concurrent index changes. MongoDB index changes and history writes are separate operations. If interrupted, inspect live indexes before retrying. An index created before a failed history write may be treated as pre-existing on retry. Status reports migration history, not live index drift.
+
+### Direct provisioning and data migrations
+
 Run index provisioning explicitly, outside a transaction. The helper creates unique indexes for attribute identities, including nil-distinct keys and simple equality predicates. It accepts additional driver index definitions. It never drops or replaces indexes. More complex partial predicates require custom index provisioning.
 
 ```elixir
@@ -131,7 +150,7 @@ Run index provisioning explicitly, outside a transaction. The helper creates uni
 :ok = AshMongoDB.Schema.ensure_indexes(MyApp.Post, [[name: "by_author", key: [author_id: 1]]])
 ```
 
-Use a unique positive version per database for each data migration. Run versions in order from one process. The callback receives the named topology and database options. Returning `:ok` commits the writes and version together. Returning `{:error, reason}` rolls both back. Repeating a successful version returns `{:ok, :already_applied}`. The history collection is `__ash_migrations`.
+Use a unique positive version per database for each data migration. Run versions in order from one process. The callback receives the named topology and database options. Returning `:ok` commits the writes and version together. Returning `{:error, reason}` rolls both back. Repeating a successful version returns `{:ok, :already_applied}`. The history collection is `__ash_migrations`. Use `AshMongoDB.Schema.migrate_resource(MyApp.Item, version, fun, tenant: "alpha")` to resolve repository aliases and context tenants.
 
 ```elixir
 AshMongoDB.Schema.migrate(MyApp.Mongo, 2026121501, fn repo, opts ->

@@ -7,10 +7,25 @@ defmodule AshMongoDB.Schema do
   alias Ash.Resource.Info
   @history "__ash_migrations"
 
+  @doc "Return the ordered definitions used for provisioning and code generation."
+  def indexes(resource) do
+    custom = Spark.Dsl.Extension.get_opt(resource, [:mongodb], :indexes, [])
+    indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ custom
+    names = Enum.map(indexes, &Keyword.fetch!(&1, :name))
+
+    unless Enum.uniq(names) == names and
+             Enum.all?(names, &(is_binary(&1) and &1 not in ["", "_id_", "*"])) and
+             Enum.all?(indexes, &match?([_ | _], &1[:key])) do
+      raise ArgumentError, "indexes require distinct names and ordered non-empty keys"
+    end
+
+    Enum.sort_by(indexes, & &1[:name])
+  end
+
   @doc "Create unique indexes for attribute identities, plus optional driver index definitions."
   def ensure_indexes(resource, extra \\ [], options \\ []) do
     repo = DataLayer.repo(resource)
-    indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ extra
+    indexes = indexes(resource) ++ extra
 
     if indexes == [],
       do: :ok,
@@ -72,8 +87,21 @@ defmodule AshMongoDB.Schema do
   """
   def migrate(repo, version, fun)
       when is_integer(version) and version > 0 and is_function(fun, 2) do
-    opts = Sandbox.options(repo)
+    apply_version(repo, version, fun, Sandbox.options(repo))
+  end
 
+  @doc "Apply a version to the resolved resource database, including a context tenant."
+  def migrate_resource(resource, version, fun, options \\ [])
+      when is_integer(version) and version > 0 and is_function(fun, 2) do
+    apply_version(
+      DataLayer.repo(resource),
+      version,
+      fun,
+      AshMongoDB.Connection.options(resource, Map.new(options))
+    )
+  end
+
+  defp apply_version(repo, version, fun, opts) do
     if Mongo.get_session([]),
       do: raise(ArgumentError, "run migrations outside other transactions")
 
