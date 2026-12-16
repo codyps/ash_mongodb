@@ -88,11 +88,12 @@ defmodule AshMongoDB.DataLayer do
     keys = Info.primary_key(r)
 
     if Enum.all?(branches, fn {_, q} ->
-         q.calculations == [] and (is_nil(q.select) or keys -- q.select == [])
+         not Enum.any?(q.calculations, fn {calc, _} -> calc.name in keys end) and
+           (is_nil(q.select) or keys -- q.select == [])
        end) do
       {:ok, %{resource_to_query(r, domain) | combinations: branches}}
     else
-      {:error, "MongoDB combinations require primary keys and calculations on the outer query"}
+      {:error, "MongoDB combinations require unmodified primary keys"}
     end
   end
 

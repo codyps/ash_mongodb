@@ -18,11 +18,47 @@ defmodule AshMongoDB.Pipeline do
       Enum.map(q.aggregates, &{:aggregates, &1, &1}) ++
         Enum.map(q.calculations, fn {c, e} -> {:calculations, c, hydrate(r, e)} end)
 
-    Enum.reduce(entries, {p, []}, fn {kind, a, e}, {p, extras} ->
+    outputs =
+      case q.combinations do
+        [] ->
+          []
+
+        [{_, base} | _] ->
+          for {calc, _} <- base.calculations,
+              !Info.attribute(r, calc.name),
+              do: {branch_field(r, calc.name), :calculations, calc}
+      end
+
+    Enum.reduce(entries, {p, outputs}, fn {kind, a, e}, {p, extras} ->
       {steps, value} = expr(r, e)
       key = fresh()
       {p ++ steps ++ [%{"$set" => %{key => value}}], [{key, kind, a} | extras]}
     end)
+  end
+
+  defp branch_field(r, name) do
+    if Info.attribute(r, name),
+      do: Document.field(r, name),
+      else: "__ash_branch_" <> Base.url_encode64(to_string(name), padding: false)
+  end
+
+  defp branch_stages(branch, at) do
+    {stages, outputs} = build(%{branch | as_of: at})
+
+    assignments =
+      Map.new(outputs, fn {key, _, calc} ->
+        {branch_field(branch.resource, calc.name), "$" <> key}
+      end)
+
+    if outputs == [], do: stages, else: stages ++ [%{"$set" => assignments}]
+  end
+
+  defp branch_keys(branch) do
+    [
+      "_id"
+      | Enum.map(branch.calculations, fn {calc, _} -> branch_field(branch.resource, calc.name) end)
+    ]
+    |> Enum.sort()
   end
 
   defp combinations(%{combinations: []}), do: []
@@ -38,15 +74,16 @@ defmodule AshMongoDB.Pipeline do
       end
 
     if DataLayer.in_transaction?(r) do
-      # $unionWith is forbidden inside a transaction. Materialize just
-      # the IDs, then recover full documents from the same snapshot.
+      # $unionWith is forbidden inside a transaction. Materialize the
+      # IDs and computed fields, then recover full documents from the same snapshot.
       {facets, ids} =
         branches
         |> Enum.with_index()
         |> Enum.reduce({%{}, nil}, fn {{op, branch}, i}, {facets, left} ->
           key = "branch#{i}"
-          {stages, _} = build(%{branch | as_of: q.as_of})
-          right = "$" <> key <> "._id"
+          stages = branch_stages(branch, q.as_of)
+          right = "$" <> key
+          fields = Map.new(branch_keys(branch), &{&1, 1})
 
           combined =
             case op do
@@ -57,7 +94,7 @@ defmodule AshMongoDB.Pipeline do
               :except -> %{"$setDifference" => [left, right]}
             end
 
-          {Map.put(facets, key, stages ++ [%{"$project" => %{"_id" => 1}}]), combined}
+          {Map.put(facets, key, stages ++ [%{"$project" => fields}]), combined}
         end)
 
       scope ++
@@ -68,13 +105,13 @@ defmodule AshMongoDB.Pipeline do
           %{
             "$lookup" => %{
               "from" => DataLayer.source(r),
-              "localField" => "ids",
+              "localField" => "ids._id",
               "foreignField" => "_id",
               "as" => "rows"
             }
           },
           %{"$unwind" => "$rows"},
-          %{"$replaceWith" => "$rows"}
+          %{"$replaceWith" => %{"$mergeObjects" => ["$rows", "$ids"]}}
         ]
     else
       union_stages(q, scope)
@@ -84,11 +121,11 @@ defmodule AshMongoDB.Pipeline do
   # Branches retain the source row for outer filters, ordering and calculations.
   # Track membership separately so repeated rows on one side cannot fake an intersection.
   defp union_stages(%{resource: r, as_of: at, combinations: [{:base, base} | rest]}, scope) do
-    {start, _} = build(%{base | as_of: at})
+    start = branch_stages(base, at)
+    key_fields = Enum.map(branch_keys(base), &("$" <> &1))
 
     Enum.reduce(rest, scope ++ start, fn {op, branch}, left ->
-      {right, _} = build(%{branch | as_of: at})
-      right = scope ++ right
+      right = scope ++ branch_stages(branch, at)
       collection = DataLayer.source(r)
 
       if op == :union_all do
@@ -110,7 +147,7 @@ defmodule AshMongoDB.Pipeline do
             %{"$unionWith" => %{coll: collection, pipeline: right ++ [mark.(1)]}},
             %{
               "$group" => %{
-                "_id" => "$_id",
+                "_id" => key_fields,
                 "row" => %{"$first" => "$$ROOT"},
                 "sides" => %{"$addToSet" => "$" <> key}
               }
@@ -368,6 +405,7 @@ defmodule AshMongoDB.Pipeline do
     {steps, nullable(%{"$arrayElemAt" => ["$" <> key <> ".value", 0]})}
   end
 
+  defp expr(r, %Ash.Query.CombinationAttr{name: n}), do: {[], "$" <> branch_field(r, n)}
   defp expr(r, %Ash.Resource.Attribute{name: n}), do: field_expr(r, n)
 
   defp expr(r, %Calculation{} = c),
@@ -664,6 +702,7 @@ defmodule AshMongoDB.Pipeline do
 
   def supported?(%t{})
       when t in [
+             Ash.Query.CombinationAttr,
              Ref,
              Exists,
              Aggregate,

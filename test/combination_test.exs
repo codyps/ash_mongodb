@@ -155,4 +155,45 @@ defmodule CombinationTest do
     assert length(result.records) == 2
     assert Ash.count!(Author) == 2
   end
+
+  test "branch calculations participate in sets, outer filters and results" do
+    a = %{rank: calc(score + 10, type: :integer)}
+    b = %{rank: calc(score + 20, type: :integer)}
+
+    q =
+      Author
+      |> Ash.Query.combination_of([
+        C.base(filter: expr(score == 1), calculations: a),
+        C.union(filter: expr(score == 1), calculations: b),
+        C.union(filter: expr(score == 1), calculations: b)
+      ])
+
+    assert Enum.sort(Enum.map(Ash.read!(q), & &1.calculations.rank)) == [11, 21]
+    filtered = Ash.Query.filter(q, ^combinations(:rank) > 15)
+    assert [%{calculations: %{rank: 21}}] = Ash.read!(filtered)
+
+    assert {:ok, [%{calculations: %{rank: 21}}]} =
+             Ash.transaction(Author, fn -> Ash.read!(filtered) end)
+
+    assert 2 == Ash.count!(q)
+  end
+
+  test "branches can project over a stored attribute without changing it" do
+    q =
+      Author
+      |> Ash.Query.combination_of([
+        C.base(
+          filter: expr(score == 1),
+          calculations: %{score: calc(score + 10, type: :integer)}
+        ),
+        C.union(
+          filter: expr(score == 2),
+          calculations: %{score: calc(score + 20, type: :integer)}
+        )
+      ])
+      |> Ash.Query.sort(:score)
+
+    assert [%{score: 11}, %{score: 22}] = Ash.read!(q)
+    assert 10 == Ash.sum!(Author, :score)
+  end
 end
