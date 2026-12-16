@@ -1,0 +1,50 @@
+name: Integration
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: bench
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18.4"
+      - name: Start single-node replica set
+        run: |
+          docker run -d --name mongo --network host mongo:7.0 --replSet rs0 --port 27019 --bind_ip 127.0.0.1
+          for i in {1..30}; do
+            if docker exec mongo mongosh --quiet --port 27019 --eval 'db.adminCommand({ping: 1})'; then break; fi
+            sleep 2
+          done
+          docker exec mongo mongosh --quiet --port 27019 --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27019"}]})'
+          timeout 60 docker exec mongo mongosh --quiet --port 27019 --eval 'while (!db.hello().isWritablePrimary) sleep(250)'
+      - name: Test and build package
+        env:
+          MIX_ENV: test
+        run: |
+          mix deps.get --check-locked
+          mix format --check-formatted
+          mix compile --warnings-as-errors
+          mix test --warnings-as-errors --cover
+          mix hex.build
+      - name: Verify benchmark results on all adapters
+        working-directory: bench
+        env:
+          MONGODB_URL: mongodb://127.0.0.1:27019/ash_bench?replicaSet=rs0
+          POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/bench
+          SAMPLES: "5"
+        run: |
+          mix deps.get --check-locked
+          mix run run.exs
