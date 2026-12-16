@@ -9,17 +9,14 @@ defmodule AshMongoDB.Pipeline do
   defp build_at(q) do
     r = q.resource
 
-    window =
-      case q.window do
-        nil -> []
-        {spec, _, _} -> [%{"$setWindowFields" => spec}]
-      end
+    window = AshMongoDB.Window.stages(q.window || [])
+    sample = if q.sample, do: [%{"$sample" => %{"size" => q.sample}}], else: []
 
     p =
       AshMongoDB.Native.stages(q) ++
         combinations(q) ++
         AshMongoDB.Temporal.scope(r, q.as_of) ++
-        filter(r, q.filter) ++ distinct(q) ++ window ++ sort(r, q.sort) ++ page(q)
+        filter(r, q.filter) ++ distinct(q) ++ sample ++ window ++ sort(r, q.sort) ++ page(q)
 
     entries =
       aggregate_entries(r, q.aggregates) ++
@@ -256,16 +253,9 @@ defmodule AshMongoDB.Pipeline do
       end
 
     extras =
-      case q.window do
-        nil ->
-          extras
-
-        {_, name, type} ->
-          [
-            {"__ash_window", :calculations, %{name: name, load: nil, type: type, constraints: []}}
-            | extras
-          ]
-      end
+      Enum.reduce(q.window || [], extras, fn {_, key, name, type}, acc ->
+        [{key, :calculations, %{name: name, load: nil, type: type, constraints: []}} | acc]
+      end)
 
     fields =
       if q.select,

@@ -79,56 +79,21 @@ defmodule AshMongoDB.Native do
     })
   end
 
-  @doc "Compute rank, dense rank, row number, running sum or running average over filtered rows."
+  @doc "Add a named window. Windows run after filtering and before pagination."
   def window(query, name, kind, order, opts \\ []) when is_atom(name) do
-    opts = Keyword.validate!(opts, [:partition_by, :field])
     q = Ash.Query.new(query)
-    r = q.resource
+    windows = get_in(q.context, [:data_layer, :mongo_window]) || []
 
-    if get_in(q.context, [:data_layer, :mongo_window]),
-      do: raise(ArgumentError, "one window per query")
+    if Enum.any?(windows, fn {_, _, key, _} -> key == name end),
+      do: raise(ArgumentError, "duplicate window")
 
-    {order, dir} =
-      case order do
-        {field, :desc} -> {field, -1}
-        {field, :asc} -> {field, 1}
-        field when is_atom(field) -> {field, 1}
-      end
+    win = AshMongoDB.Window.build(q.resource, name, kind, order, opts, length(windows))
+    Ash.Query.set_context(q, %{data_layer: %{mongo_window: windows ++ [win]}})
+  end
 
-    sort = %{Document.field(r, order) => dir}
-
-    {acc, type} =
-      case kind do
-        :rank ->
-          {%{"$rank" => %{}}, Ash.Type.Integer}
-
-        :dense_rank ->
-          {%{"$denseRank" => %{}}, Ash.Type.Integer}
-
-        :row_number ->
-          {%{"$documentNumber" => %{}}, Ash.Type.Integer}
-
-        op when op in [:sum, :avg] ->
-          field = Keyword.fetch!(opts, :field)
-          type = Info.attribute(r, field).type
-
-          unless type in [Ash.Type.Integer, Ash.Type.Float],
-            do: raise(ArgumentError, "expected numeric window field")
-
-          {%{
-             ("$" <> to_string(op)) => "$" <> Document.field(r, field),
-             "window" => %{"documents" => ["unbounded", "current"]}
-           }, if(op == :avg, do: Ash.Type.Float, else: type)}
-      end
-
-    spec = %{"sortBy" => sort, "output" => %{"__ash_window" => acc}}
-
-    spec =
-      if partition = opts[:partition_by],
-        do: Map.put(spec, "partitionBy", "$" <> Document.field(r, partition)),
-        else: spec
-
-    Ash.Query.set_context(q, %{data_layer: %{mongo_window: {spec, name, type}}})
+  @doc "Randomly sample filtered, distinct rows before windowing and pagination."
+  def sample(query, count) when is_integer(count) and count > 0 do
+    Ash.Query.set_context(Ash.Query.new(query), %{data_layer: %{mongo_sample: count}})
   end
 
   @doc "Use an existing MongoDB vector search index. Requires a server supporting $vectorSearch."
