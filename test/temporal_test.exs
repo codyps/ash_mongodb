@@ -98,4 +98,31 @@ defmodule TemporalTest do
     assert [] = Ash.read!(q, as_of: @b)
     assert [%{total: 2}] = Ash.read!(CatalogItem, load: :total)
   end
+
+  test "two writers cannot acquire one overlapping identity" do
+    tasks =
+      for n <- [1, 2],
+          do:
+            Task.async(fn -> Ash.create(VersionedPrice, %{sku: "race", price: n}, as_of: @a) end)
+
+    results = Task.await_many(tasks)
+    assert Enum.count(results, &match?({:ok, _}, &1)) == 1
+    assert length(at(@a)) == 1
+  end
+
+  test "a future change and an explicit rollback preserve the active version" do
+    a = Ash.create!(VersionedPrice, %{sku: "price", price: 4})
+    future = DateTime.add(DateTime.utc_now(), 86400, :second)
+    Ash.update!(a, %{price: 10}, as_of: future)
+    assert Ash.get!(VersionedPrice, a.id).price == 4
+
+    assert {:error, %Ash.Error.Unknown.UnknownError{error: "unknown error: :undo"}} =
+             Ash.transaction(VersionedPrice, fn ->
+               Ash.update!(a, %{price: 11}, as_of: future)
+               assert at(future) == [11]
+               Ash.DataLayer.rollback(VersionedPrice, :undo)
+             end)
+
+    assert at(future) == [10]
+  end
 end

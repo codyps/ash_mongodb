@@ -449,8 +449,32 @@ defmodule AshMongoDB.Pipeline do
          } = e
        )
        when op in [:==, :!=, :>, :<, :>=, :<=, :in, :is_nil] do
+    cond do
+      match?(%Ref{relationship_path: [_ | _]}, y) and path != y.relationship_path and
+          (many_path?(r, path) or many_path?(r, y.relationship_path)) ->
+        compare_paths(r, e, x, y)
+
+      many_path?(r, path) ->
+        inner = %{e | left: %{x | relationship_path: []}, right: relative(y, path)}
+        expr(r, %Exists{path: path, expr: inner})
+
+      true ->
+        operation(r, op, [x, y])
+    end
+  end
+
+  defp expr(
+         r,
+         %{
+           __operator__?: true,
+           operator: op,
+           left: x,
+           right: %Ref{relationship_path: [_ | _] = path} = y
+         } = e
+       )
+       when op in [:==, :!=, :>, :<, :>=, :<=, :in] do
     if many_path?(r, path) do
-      inner = %{e | left: %{x | relationship_path: []}, right: relative(y, path)}
+      inner = %{e | left: relative(x, path), right: %{y | relationship_path: []}}
       expr(r, %Exists{path: path, expr: inner})
     else
       operation(r, op, [x, y])
@@ -574,6 +598,67 @@ defmodule AshMongoDB.Pipeline do
     }
   end
 
+  @operators %{
+    :+ => "$add",
+    :- => "$subtract",
+    :* => "$multiply",
+    :/ => "$divide",
+    :<> => "$concat",
+    :== => "$eq",
+    :!= => "$ne",
+    :> => "$gt",
+    :< => "$lt",
+    :>= => "$gte",
+    :<= => "$lte",
+    :in => "$in",
+    :and => "$and",
+    :or => "$or",
+    :not => "$not",
+    :if => "$cond"
+  }
+  # Keep references with a shared prefix on the same related record.
+  defp compare_paths(
+         r,
+         e,
+         %Ref{relationship_path: [hop | xs]} = x,
+         %Ref{relationship_path: [hop | ys]} = y
+       ) do
+    inner = %{e | left: %{x | relationship_path: xs}, right: %{y | relationship_path: ys}}
+    expr(r, %Exists{path: [hop], expr: inner})
+  end
+
+  # Independent paths match when any pair satisfies the comparison.
+  # Project only the compared values and keep the Cartesian product virtual.
+  defp compare_paths(r, e, x, y) do
+    {left, l} = path_values(r, x)
+    {right, k} = path_values(r, y)
+
+    [a, b] =
+      if ci?(x) or ci?(y),
+        do: Enum.map(["$$a.value", "$$b.value"], &fold_case/1),
+        else: ["$$a.value", "$$b.value"]
+
+    check = %{
+      "$cond" => [
+        %{"$in" => [nil, [nullable(a), nullable(b)]]},
+        false,
+        %{Map.fetch!(@operators, e.operator) => [a, b]}
+      ]
+    }
+
+    {left ++ right, any_value(l, "a", any_value(k, "b", check))}
+  end
+
+  defp path_values(r, %Ref{relationship_path: path, attribute: attr}) do
+    {stages, v} = field_expr(Info.related(r, path), attr)
+    lookup(r, path, stages ++ [%{"$project" => %{"_id" => 0, "value" => v}}])
+  end
+
+  defp any_value(key, name, test),
+    do: %{
+      "$anyElementTrue" => [%{"$map" => %{"input" => "$" <> key, "as" => name, "in" => test}}]
+    }
+
   defp many_path?(_, []), do: false
 
   defp many_path?(r, [name | rest]) do
@@ -586,7 +671,7 @@ defmodule AshMongoDB.Pipeline do
       %Ref{relationship_path: ^path} = ref ->
         %{ref | relationship_path: []}
 
-      %Ref{relationship_path: []} = ref when length(path) == 1 ->
+      %Ref{relationship_path: []} = ref ->
         {:halt, %Ash.Query.Parent{expr: ref}}
 
       %Ref{} ->
@@ -659,24 +744,6 @@ defmodule AshMongoDB.Pipeline do
 
   def translate_error(result, _), do: result
 
-  @operators %{
-    :+ => "$add",
-    :- => "$subtract",
-    :* => "$multiply",
-    :/ => "$divide",
-    :<> => "$concat",
-    :== => "$eq",
-    :!= => "$ne",
-    :> => "$gt",
-    :< => "$lt",
-    :>= => "$gte",
-    :<= => "$lte",
-    :in => "$in",
-    :and => "$and",
-    :or => "$or",
-    :not => "$not",
-    :if => "$cond"
-  }
   @supported Map.keys(@operators) ++
                ~w(like ilike vector_cosine_distance vector_l2_distance trigram_similarity composite_type range_lower range_upper range_contains range_overlaps range_adjacent || && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
   defp fragment_operator([{:raw, "($" <> _} | _] = parts) do

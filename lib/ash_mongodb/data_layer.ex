@@ -30,6 +30,10 @@ defmodule AshMongoDB.DataLayer do
   def functions(_), do: [Ash.Query.Function.RequiredError | AshMongoDB.Search.functions()]
 
   def can?(_, {:lock, :for_update}), do: true
+
+  def can?(_, {:lock, mode}) when is_binary(mode),
+    do: String.upcase(String.trim(mode)) == "FOR UPDATE"
+
   def can?(_, :combine), do: true
 
   def can?(r, {:combine, op}),
@@ -99,8 +103,11 @@ defmodule AshMongoDB.DataLayer do
 
   def combination_of(_, _, _), do: {:error, "a base query must come first"}
 
-  def lock(q, :for_update, _), do: {:ok, %{q | lock: :for_update}}
-  def lock(_, _, _), do: {:error, ArgumentError.exception("unsupported MongoDB lock")}
+  def lock(q, mode, r) do
+    if can?(r, {:lock, mode}),
+      do: {:ok, %{q | lock: :for_update}},
+      else: {:error, ArgumentError.exception("unsupported MongoDB lock")}
+  end
 
   def set_as_of(_, q, at), do: {:ok, %{q | as_of: at}}
   def set_tenant(_, q, tenant), do: {:ok, %{q | tenant: tenant}}

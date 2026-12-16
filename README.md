@@ -2,6 +2,23 @@
 
 An Elixir data layer for Ash 3, backed by `mongodb_driver`. This initial release was tested with Elixir 1.18.4, OTP 27, Ash 3.42.1, mongodb_driver 1.6.4 and MongoDB 7.0.14 on a single-node replica set.
 
+## AshPostgres feature comparison
+
+The comparison uses Ash 3.42.1 and AshPostgres 2.16.0 from the benchmark lockfile. These tests exercise the corresponding MongoDB behavior.
+
+| Feature | MongoDB implementation and tests |
+|---|---|
+| Relationship joins, calculations, aggregates, multitenancy and paging | [Aggregation pipelines and lateral joins](test/parity_test.exs) |
+| Query combinations and branch calculations | [Set operations, transaction snapshots and tenant isolation](test/combination_test.exs) |
+| Atomic writes using related data | [Joined changes and upserts](test/joined_write_test.exs) |
+| Write outcomes and validation | [Per-record results](test/write_result_test.exs), [errors and telemetry](test/operation_test.exs) |
+| Composite types, ranges, patterns, trigrams and vectors | [BSON encoding and expression tests](test/types_test.exs) |
+| Temporal resources | [Historical reads, period splits, uniqueness and rollback](test/temporal_test.exs) |
+| Locking and sandboxing | [Transactional write conflicts](test/lock_test.exs), [isolated databases](test/sandbox_test.exs) |
+| Schema changes | [Index snapshots and rollback](test/migrations_test.exs) |
+
+PostgreSQL-specific behavior still differs. MongoDB does not offer SQL shared row locks, `SKIP LOCKED`, SQL bindings, extension indexes or foreign-key constraints. Use Ash's `in` operator for membership and MongoDB expressions for fragments. Index migrations manage indexes. Use explicit data migrations for collection shape changes. The sandbox isolates databases and does not share one transaction across test processes.
+
 ## Run the integration tests
 
 Use a dedicated MongoDB replica set. The test user needs permission to create indexes and create and drop databases named `ash_test_*`. The suite uses a real server. To start a fresh local instance with `mongod` and `mongosh` installed, run the following in one terminal.
@@ -77,7 +94,7 @@ See [integration examples](test/parity_test.exs) for the following features.
 * `Ash.Query.select` projects fields while preserving primary keys. Use `distinct_sort` to pick a representative for each `distinct` group before the final sort. Relationship loads can apply offsets and limits per parent, including through and many-to-many paths. Declare a unique identity on the pair of join keys for many-to-many pagination.
 * Use `exists(Post, likes == parent(score))` for an unrelated resource, or `Ash.Query.aggregate(:matches, :count, Post, query: [filter: expr(likes == parent(score))])` to count matches. Implement `AshMongoDB.CustomAggregate.accumulator/2` to supply a trusted MongoDB `$group` accumulator.
 
-* Relationship `exists()` compiles to `$lookup` pipelines, including nested and many-to-many relationships within a topology. Direct to-many comparisons are supported. Use `exists(posts, likes > 5 and published)` when several predicates must match the same post. To-one paths also support direct references such as `author.score < likes`. Index foreign join keys.
+* Relationship `exists()` compiles to `$lookup` pipelines, including nested and many-to-many relationships within a topology. Direct to-many comparisons support either operand, nested paths and independent paths such as `posts.likes < following.score`. Independent paths match when any pair satisfies the comparison. Use `exists(posts, likes > 5 and published)` when several predicates must match the same post. To-one paths also support direct references such as `author.score < likes`. Index foreign join keys.
 * Aggregate `join_filter` predicates apply at the specified hop. For example, use `join_filter [:posts], expr(likes > parent(score))` to compare each post against its author. An Ash manual relationship can implement `AshMongoDB.ManualRelationship` and return an equivalent Ash expression from `mongo_filter/1`. See `HighPosts` in [test/resources.exs](test/resources.exs). Ash uses `load/3` to load the records and MongoDB uses the expression for joins.
 * Count, sum, min, max, average, first, list and exists use aggregation pipelines. Expression calculations can be loaded, filtered and sorted. Offset and keyset paging use Ash's page API. Use a keyset-only action when you want cursor paging from the first page.
 * Single and bulk upserts support primary keys, attribute identities, partial identities and nullable keys. Provision matching unique indexes before accepting writes.
@@ -96,9 +113,9 @@ Ash.transaction(MyApp.Counter, fn ->
 end)
 ```
 
-Use `:for_update` on record reads inside a process-local Ash transaction. The adapter requests write access for each selected document by setting and removing a temporary `__ash_lock_` field in the same transaction. This costs two writes per document, can produce change stream events and requires collection validators to allow the field. Competing transactions can fail with a write conflict. Retry the entire transaction only when its side effects are safe to repeat.
+Use `:for_update` or `"FOR UPDATE"` on record reads inside a process-local Ash transaction. The adapter requests write access for each selected document by setting and removing a temporary `__ash_lock_` field in the same transaction. This costs two writes per document, can produce change stream events and requires collection validators to allow the field. Competing transactions can fail with a write conflict. Retry the entire transaction only when its side effects are safe to repeat.
 
-Ordinary reads can still see the last committed data. Locks cover returned documents, including limits, and do not prevent new matching inserts. The extra row fetched to detect the next page stays unlocked. Use locks only on record reads. Standalone aggregates reject locks present during action preparation. Ash can discard a lock added after `for_read` on standalone aggregates. Aggregate-only calls, `SKIP LOCKED` and SQL lock strings are unsupported for locking.
+Ordinary reads can still see the last committed data. Locks cover returned documents, including limits, and do not prevent new matching inserts. The extra row fetched to detect the next page stays unlocked. Use locks only on record reads. Standalone aggregates reject locks present during action preparation. Ash can discard a lock added after `for_read` on standalone aggregates. Aggregate-only calls, `SKIP LOCKED` and other SQL lock modes are unsupported for locking.
 
 ### Combined reads and query plans
 

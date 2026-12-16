@@ -11,7 +11,7 @@ defmodule AshMongoDB.PrepareAggregate do
     query = AshMongoDB.for_aggregate(query)
 
     cond do
-      query.lock == :for_update ->
+      not is_nil(query.lock) ->
         query
         |> Ash.Query.set_context(%{data_layer: %{mongo_lock: :requested}})
         |> Ash.Query.before_transaction(&prepare_lock/1)

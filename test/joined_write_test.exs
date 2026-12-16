@@ -48,4 +48,18 @@ defmodule JoinedWriteTest do
     assert updated.id == a.id
     assert AshMongoDB.upsert_changed?(updated)
   end
+
+  test "direct comparisons handle nested, reversed and independent many paths", %{a: a, b: b} do
+    require Ash.Query
+    Ash.create!(Follow, %{from_id: a.id, to_id: b.id})
+    Ash.create!(Post, %{author_id: b.id, likes: 10})
+    assert [%{name: "b"}] = Ash.read!(Ash.Query.filter(Author, score < posts.likes))
+    assert [%{name: "a"}] = Ash.read!(Ash.Query.filter(Author, following.posts.likes > score))
+    assert [%{name: "a"}] = Ash.read!(Ash.Query.filter(Author, posts.likes < following.score))
+
+    assert [%{name: "a"}] =
+             Ash.read!(Ash.Query.filter(Author, following.posts.likes > following.score))
+
+    assert [] = Ash.read!(Ash.Query.filter(Author, posts.likes > following.score))
+  end
 end

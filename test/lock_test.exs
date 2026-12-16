@@ -110,4 +110,11 @@ defmodule LockTest do
 
     assert {:ok, [%{score: 1}]} = Ash.transaction(Author, fn -> Ash.read!(locked(1)) end)
   end
+
+  test "the SQL spelling of FOR UPDATE uses the same transaction guard" do
+    query = Author |> Ash.Query.lock("for update") |> Ash.Query.limit(1)
+    assert {:error, _} = Ash.read(query)
+    assert {:ok, [_]} = Ash.transaction(Author, fn -> Ash.read!(query) end)
+    refute Ash.Query.lock(Author, "FOR UPDATE SKIP LOCKED").valid?
+  end
 end
