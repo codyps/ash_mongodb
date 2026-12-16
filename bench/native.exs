@@ -1,0 +1,134 @@
+# Run from the library root with MIX_ENV=test mix run bench/native.exs.
+Logger.configure(level: :warning)
+Application.put_env(:ash, :validate_domain_config_inclusion?, false)
+Application.put_env(:ash, :default_string_length_count, :codepoints)
+collection = "ash_native_" <> Base.encode16(:crypto.strong_rand_bytes(10), case: :lower)
+Application.put_env(:ash_mongodb, :native_bench_collection, collection)
+
+defmodule NativeBench.Domain do
+  use Ash.Domain, validate_config_inclusion?: false
+
+  resources do
+    resource(NativeBench.Row)
+  end
+end
+
+defmodule NativeBench.Row do
+  use Ash.Resource, domain: NativeBench.Domain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(NativeBench.Repo)
+    collection(Application.compile_env!(:ash_mongodb, :native_bench_collection))
+    indexes([[name: "by_parent", key: [parent: 1]]])
+  end
+
+  attributes do
+    attribute(:id, :integer, primary_key?: true, allow_nil?: false, public?: true)
+    attribute(:parent, :integer, public?: true)
+    attribute(:score, :integer, public?: true)
+    attribute(:bucket, :integer, public?: true)
+    attribute(:items, {:array, :map}, public?: true)
+    attribute(:recorded, :utc_datetime, public?: true)
+  end
+
+  relationships do
+    has_many :children, __MODULE__ do
+      destination_attribute(:parent)
+    end
+  end
+
+  actions do
+    defaults([:read])
+  end
+end
+
+defmodule NativeBench do
+  alias NativeBench.Row
+  alias AshMongoDB.{Native, Analytics, TimeSeries}
+  require Ash.Query
+  import Ash.Expr
+
+  def run(rows, n, width) when rows >= 31 and rows <= 10000 and n > 0 and width >= 2 do
+    IO.puts("operation,rows,array_width,samples,p50_us,p95_us")
+
+    q =
+      Row
+      |> Ash.Query.filter(id == 1)
+      |> Ash.Query.select([:id])
+      |> Ash.Query.calculate(:total, :integer, expr(array_sum(items, item_field("value"))))
+
+    match =
+      Ash.Query.filter(
+        Row,
+        elem_match(items, item_field("value") == ^width and item_field("last") == true)
+      )
+
+    graph = Native.descendants(Row, :children, from: 1, max_depth: 4) |> Ash.Query.select([:id])
+    grouped = Row |> Analytics.group_by(:bucket) |> Analytics.measure(:total, :sum, :score)
+    series = Row |> TimeSeries.bucket(:recorded, :minute, step: 5) |> TimeSeries.average(:score)
+    total = div(rows * (rows + 1), 2)
+
+    checks = [
+      {:array_sum, fn -> Ash.read_one!(q).calculations.total end, div(width * (width + 1), 2)},
+      {:element_count, fn -> Ash.count!(match) end, rows},
+      {:graph_depth_4, fn -> length(Ash.read!(graph)) end, 30},
+      {:grouped_authorized, fn -> sum(Analytics.run!(grouped)) end, total},
+      {:grouped_direct, fn -> sum(Analytics.run_trusted!(grouped)) end, total},
+      {:five_minute_buckets, fn -> length(TimeSeries.run_trusted!(series)) end, ceil(rows / 5)}
+    ]
+
+    for {name, fun, expected} <- checks do
+      times =
+        for i <- 1..(n + 5), reduce: [] do
+          acc ->
+            {us, ^expected} = :timer.tc(fun)
+            if i > 5, do: [us | acc], else: acc
+        end
+        |> Enum.sort()
+
+      IO.puts(
+        Enum.join(
+          [
+            name,
+            rows,
+            width,
+            n,
+            Enum.at(times, ceil(n * 0.5) - 1),
+            Enum.at(times, ceil(n * 0.95) - 1)
+          ],
+          ","
+        )
+      )
+    end
+  end
+
+  defp sum(rows), do: Enum.sum(Enum.map(rows, & &1.total))
+end
+
+url = System.get_env("MONGODB_URL", "mongodb://127.0.0.1:27019/ash_bench?replicaSet=rs0")
+{:ok, _} = Mongo.start_link(name: NativeBench.Repo, url: url)
+rows = String.to_integer(System.get_env("ROWS", "1000"))
+width = String.to_integer(System.get_env("WIDTH", "32"))
+items = for i <- 1..width, do: %{"value" => i, "last" => i == width}
+:ok = AshMongoDB.Schema.ensure_indexes(NativeBench.Row)
+
+try do
+  for batch <- Enum.chunk_every(1..rows, 100) do
+    docs =
+      for i <- batch,
+          do: %{
+            "_id" => i,
+            "parent" => div(i, 2),
+            "score" => i,
+            "bucket" => rem(i, 10),
+            "recorded" => DateTime.add(~U[2026-01-01 00:00:00Z], i - 1, :minute),
+            "items" => items
+          }
+
+    {:ok, _} = Mongo.insert_many(NativeBench.Repo, collection, docs)
+  end
+
+  NativeBench.run(rows, String.to_integer(System.get_env("SAMPLES", "100")), width)
+after
+  :ok = Mongo.drop_collection(NativeBench.Repo, collection)
+end

@@ -38,6 +38,35 @@ defmodule EmbeddedQueryTest do
              )
   end
 
+  test "scalar equality uses indexable paths without matching nested arrays" do
+    Ash.create!(Inventory, %{details: %{"code" => [4]}, lines: [%{"price" => [5], "qty" => 1}]})
+    Ash.create!(Inventory, %{details: %{"code" => 4}})
+
+    q =
+      Ash.Query.filter(
+        Inventory,
+        elem_match(lines, item_field("price") == 5 and item_field("qty") == 1)
+      )
+
+    assert {:ok, [%{"$match" => %{"lines" => %{"$elemMatch" => _}}} | _]} = AshMongoDB.pipeline(q)
+    assert [_] = Ash.read!(q)
+
+    :ok =
+      AshMongoDB.Schema.ensure_indexes(Inventory, [
+        [name: "item_pair", key: [{"lines.price", 1}, {"lines.qty", 1}]]
+      ])
+
+    assert %{multikey?: true} =
+             AshMongoDB.Indexes.assert_uses_index(
+               AshMongoDB.Native.read_options(q, hint: "item_pair"),
+               "item_pair"
+             )
+
+    q = Ash.Query.filter(Inventory, details[:code] == 4)
+    assert {:ok, [%{"$match" => %{"details.code" => _}} | _]} = AshMongoDB.pipeline(q)
+    assert [_] = Ash.read!(q)
+  end
+
   test "calculation over an array" do
     query =
       Inventory

@@ -1,0 +1,13 @@
+operation,rows,array_width,samples,p50_us,p95_us
+array_sum,1000,32,100,752,951
+element_count,1000,32,100,2005,2168
+graph_depth_4,1000,32,100,1069,1131
+grouped_authorized,1000,32,100,68335,70663
+grouped_direct,1000,32,100,661,693
+five_minute_buckets,1000,32,100,1721,2212
+array_sum,1000,512,30,1086,1465
+element_count,1000,512,30,19394,21389
+graph_depth_4,1000,512,30,1107,1723
+grouped_authorized,1000,512,30,68016,71176
+grouped_direct,1000,512,30,530,720
+five_minute_buckets,1000,512,30,1857,2893

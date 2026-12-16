@@ -69,3 +69,18 @@ Use `DEEP_JOIN=db` for a separate two-hop run on MongoDB and PostgreSQL when the
 The [smaller two-hop run](9d9ce5c/deep-e12d9b7.csv) on `e12d9b7` used 1,000 rows and ten samples per cell. Medians were 3.517 ms for MongoDB, 1.600 ms for PostgreSQL and 3,075.258 ms for ETS. Integer throughput rounds the ETS cell to zero. The high cost prompted skipping that cell at 10,000 rows.
 
 With four clients contending on a single record, MongoDB persisted all 800 increments at [319/s with tracking](9d9ce5c/tracked.csv) and [676/s without tracking](9d9ce5c/untracked.csv). PostgreSQL persisted all 800 in each run at 2,039/s and 1,880/s. ETS acknowledged all increments and missed 14 and 7 respectively. Only MongoDB changed configuration between runs.
+
+## MongoDB document workloads
+
+From the library root, use a disposable replica set and run
+
+```sh
+MIX_ENV=test ROWS=1000 WIDTH=32 SAMPLES=100 mix run bench/native.exs
+MIX_ENV=test ROWS=1000 WIDTH=512 SAMPLES=30 mix run bench/native.exs
+```
+
+The script creates a random collection, inserts a binary tree with arrays and regular timestamps, checks every result, skips five warmups per case and drops the collection after use. The default server is the local replica set on port 27019. Override with `MONGODB_URL`. Use 31 to 10,000 rows.
+
+[Before](native-baseline.csv) uses adapter `441179a`. [After](native.csv) adds the scalar equality optimization. On the same MongoDB 7.0.14 host with four BEAM schedulers, the same-element count across 1,000 documents took 16.022 ms versus 2.005 ms median for width 32 and 165.015 ms versus 19.394 ms for width 512. Every document matched at its last element. These runs had no array index.
+
+At width 32 the later run took 1.069 ms median for four graph levels, 1.721 ms for five-minute buckets and 0.661 ms for direct grouped sums. The authorized grouped report took 68.335 ms. It reads projected Ash records and sends authorized values to MongoDB for aggregation. Direct grouping skips that transfer and Ash action handling. Compare only within similar environments. These MongoDB-specific workloads are separate from the three-adapter benchmark.

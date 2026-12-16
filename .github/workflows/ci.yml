@@ -43,6 +43,7 @@ jobs:
           mix compile --warnings-as-errors
           mix test --warnings-as-errors --cover
           mix hex.build
+          SAMPLES=3 ROWS=100 WIDTH=8 mix run bench/native.exs
       - name: Verify benchmark results on all adapters
         working-directory: bench
         env:

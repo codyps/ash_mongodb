@@ -487,13 +487,13 @@ Order
 |> Ash.read!()
 ```
 
-Use `item_field([])` for the element itself or a literal list of keys for a nested path. Predicates run on one element at a time through MongoDB aggregation expressions. `elem_match` and `array_any` are equivalent. `array_every` succeeds for empty arrays. Null arrays behave like empty arrays. Use `array_filter`, `array_remove_where`, `array_map` and `contains_all` to select or transform elements. `missing(details[:key])` distinguishes absent keys from BSON null. `bson_type` returns the MongoDB type name.
+Use `item_field([])` for the element itself or a literal list of keys for a nested path. Predicates run on one element at a time. Top-level scalar equality conditions on simple keys in arrays of maps use MongoDB’s indexable `$elemMatch`. Other conditions use aggregation expressions. `elem_match` and `array_any` are equivalent. `array_every` succeeds for empty arrays. Null arrays behave like empty arrays. Use `array_filter`, `array_remove_where`, `array_map` and `contains_all` to select or transform elements. `missing(details[:key])` distinguishes absent keys from BSON null. `bson_type` returns the MongoDB type name.
 
 For atomic updates, `merge_objects` is a shallow merge with the right side winning. `array_push_bounded(tags, "new", -5)` retains the last five entries. `array_push_sorted(scores, 42, -1, 3)` keeps the three highest scores. Positive slice counts take the first entries. Use `atomic_min`, `atomic_max` or MongoDB 7 integer expressions `bit_and`, `bit_or`, `bit_xor` and `bit_not` for numeric changes. See [integration tests](test/embedded_query_test.exs).
 
 ## Query plans and index administration
 
-Set `wildcard_indexes(details_keys: :details)` in the MongoDB section to index keys under a map, or use `:all_fields` for a collection wildcard. Migrate as usual. For covered queries, use `Ash.Query.select/2` and include the stored primary key in the index. The adapter already projects selected attributes and primary keys.
+Set `wildcard_indexes(details_keys: :details)` in the MongoDB section to index keys under a map, or use `:all_fields` for a collection wildcard. Migrate as usual. For covered queries, use `Ash.Query.select/2` and include the stored primary key in the index. The adapter projects selected attributes and primary keys. Scalar equalities on a simple map key also compile to an indexable dotted path.
 
 ```elixir
 import AshMongoDB.Indexes

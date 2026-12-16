@@ -413,6 +413,60 @@ defmodule AshMongoDB.Pipeline do
     Enum.concat(local ++ joined)
   end
 
+  # A query equality also matches an element of a nested array. Exclude
+  # arrays here so it agrees with the scalar aggregation expression.
+  def filter(
+        r,
+        %{
+          name: fun,
+          arguments: [
+            %Ref{
+              relationship_path: [],
+              attribute: %Ash.Resource.Attribute{name: attr, type: {:array, Ash.Type.Map}}
+            },
+            predicate
+          ]
+        } = e
+      )
+      when fun in [:elem_match, :array_any] do
+    terms = Enum.map(conjuncts(predicate), &element_equality/1)
+
+    if Enum.all?(terms) do
+      selector = if length(terms) == 1, do: hd(terms), else: %{"$and" => terms}
+      [%{"$match" => %{Document.field(r, attr) => %{"$elemMatch" => selector}}}]
+    else
+      expression_filter(r, e)
+    end
+  end
+
+  def filter(
+        r,
+        %{
+          operator: :==,
+          left: %Ash.Query.Function.GetPath{
+            arguments: [
+              %Ref{
+                relationship_path: [],
+                attribute: %Ash.Resource.Attribute{name: attr, type: Ash.Type.Map}
+              },
+              [key]
+            ]
+          },
+          right: value
+        } = e
+      )
+      when is_binary(value) or is_number(value) or is_boolean(value) do
+    if index_key?(key) do
+      [
+        %{
+          "$match" => %{(Document.field(r, attr) <> "." <> to_string(key)) => scalar_match(value)}
+        }
+      ]
+    else
+      expression_filter(r, e)
+    end
+  end
+
   def filter(
         r,
         %{
@@ -468,6 +522,23 @@ defmodule AshMongoDB.Pipeline do
   end
 
   def filter(r, f), do: expression_filter(r, f)
+
+  defp index_key?(key) when is_binary(key) or is_atom(key),
+    do: Regex.match?(~r/^[A-Za-z_][A-Za-z_0-9]*$/, to_string(key))
+
+  defp index_key?(_), do: false
+  defp scalar_match(v), do: %{"$eq" => v, "$not" => %{"$type" => "array"}}
+
+  defp element_equality(%{
+         operator: :==,
+         left: %{name: :item_field, arguments: [key]},
+         right: value
+       })
+       when is_binary(value) or is_number(value) or is_boolean(value) do
+    if index_key?(key), do: %{to_string(key) => scalar_match(value)}
+  end
+
+  defp element_equality(_), do: nil
 
   defp conjuncts(%BooleanExpression{op: :and, left: left, right: right}),
     do: conjuncts(left) ++ conjuncts(right)
