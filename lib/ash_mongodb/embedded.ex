@@ -1,7 +1,39 @@
 defmodule AshMongoDB.Embedded do
   @moduledoc "MongoDB expression functions for atomic changes to arrays and nested maps."
 
+  @returns [
+    missing: :boolean,
+    bson_type: :string,
+    contains_all: :boolean,
+    elem_match: :boolean,
+    array_any: :boolean,
+    array_every: :boolean,
+    array_sum: :any,
+    array_map: {:array, :any},
+    item_field: :any,
+    merge_objects: :map
+  ]
   @functions [
+    missing: [:any],
+    bson_type: [:any],
+    contains_all: [{:array, :any}, {:array, :any}],
+    elem_match: [{:array, :any}, :boolean],
+    array_any: [{:array, :any}, :boolean],
+    array_every: [{:array, :any}, :boolean],
+    array_filter: [{:array, :any}, :boolean],
+    array_map: [{:array, :any}, :any],
+    array_sum: [{:array, :any}, :any],
+    item_field: [:any],
+    merge_objects: [:map, :map],
+    array_remove_where: [{:array, :any}, :boolean],
+    array_push_bounded: [{:array, :any}, :any, :integer],
+    array_push_sorted: [{:array, :any}, :any, :integer, :integer],
+    bit_and: [:integer, :integer],
+    bit_or: [:integer, :integer],
+    bit_xor: [:integer, :integer],
+    bit_not: [:integer],
+    atomic_max: [:any, :any],
+    atomic_min: [:any, :any],
     array_append: [{:array, :any}, :any],
     array_add_unique: [{:array, :any}, :any],
     array_remove: [{:array, :any}, :any],
@@ -11,11 +43,14 @@ defmodule AshMongoDB.Embedded do
     map_remove: [:map, :any]
   ]
   for {name, args} <- @functions do
+    result = Keyword.get(@returns, name, :same)
+
     defmodule Module.concat(__MODULE__, Macro.camelize(to_string(name))) do
       @fn_name name
-      use Ash.Query.Function, name: @fn_name
+      @predicate result == :boolean
+      use Ash.Query.Function, name: @fn_name, predicate?: @predicate
       def args, do: [unquote(Macro.escape(args))]
-      def returns, do: [:same]
+      def returns, do: [unquote(Macro.escape(result))]
     end
   end
 
@@ -46,6 +81,56 @@ defmodule AshMongoDB.Embedded do
     item = %{"$getField" => %{"field" => k, "input" => object(m)}}
     put(m, [k], put(item, rest, v))
   end
+
+  def compile(:missing, [x]), do: %{"$eq" => [%{"$type" => x}, "missing"]}
+  def compile(:bson_type, [x]), do: %{"$type" => x}
+  def compile(:merge_objects, [x, y]), do: %{"$mergeObjects" => [x, y]}
+  def compile(:contains_all, [x, y]), do: %{"$setIsSubset" => [array(y), array(x)]}
+  def compile(:bit_and, args), do: %{"$bitAnd" => args}
+  def compile(:bit_or, args), do: %{"$bitOr" => args}
+  def compile(:bit_xor, args), do: %{"$bitXor" => args}
+  def compile(:bit_not, [x]), do: %{"$bitNot" => x}
+  def compile(:atomic_max, [x, y]), do: %{"$max" => [x, y]}
+  def compile(:atomic_min, [x, y]), do: %{"$min" => [x, y]}
+  def compile(:item_field, [%{"$literal" => []}]), do: "$$ash_item"
+
+  def compile(:item_field, [k]) do
+    Enum.reduce(path(k), "$$ash_item", fn key, item ->
+      %{"$getField" => %{"field" => key, "input" => item}}
+    end)
+  end
+
+  def compile(op, [a, cond]) when op in [:array_filter, :array_remove_where] do
+    keep = if op == :array_filter, do: cond, else: %{"$not" => [cond]}
+    %{"$filter" => %{"input" => array(a), "as" => "ash_item", "cond" => keep}}
+  end
+
+  def compile(op, [a, expr])
+      when op in [:elem_match, :array_any, :array_every, :array_map, :array_sum] do
+    mapped = %{"$map" => %{"input" => array(a), "as" => "ash_item", "in" => expr}}
+
+    case op do
+      :array_map -> mapped
+      :array_sum -> %{"$sum" => mapped}
+      :array_every -> %{"$allElementsTrue" => [mapped]}
+      _ -> %{"$anyElementTrue" => [mapped]}
+    end
+  end
+
+  def compile(:array_push_bounded, [a, v, n]),
+    do: %{"$slice" => [compile(:array_append, [a, v]), n]}
+
+  def compile(:array_push_sorted, [a, v, %{"$literal" => direction}, n])
+      when direction in [-1, 1] do
+    sorted = %{
+      "$sortArray" => %{"input" => compile(:array_append, [a, v]), "sortBy" => direction}
+    }
+
+    %{"$slice" => [sorted, n]}
+  end
+
+  def compile(:array_push_sorted, _),
+    do: raise(ArgumentError, "expected literal sort direction 1 or -1")
 
   def compile(:map_put, [m, k, v]), do: put(m, path(k), v)
   def compile(:map_remove, [m, k]), do: put(m, path(k), "$$REMOVE")

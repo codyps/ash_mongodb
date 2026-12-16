@@ -788,6 +788,24 @@ defmodule Inventory do
     default_accept(:*)
     defaults([:create, :read, :destroy, :update])
 
+    update :prune do
+      change(
+        atomic_update(:lines, expr(array_remove_where(lines, item_field("price") > 4)),
+          cast_atomic?: false
+        )
+      )
+
+      change(atomic_update(:tags, expr(array_push_sorted(tags, "c", -1, 2)), cast_atomic?: false))
+
+      change(
+        atomic_update(:details, expr(merge_objects(details, %{"done" => true})),
+          cast_atomic?: false
+        )
+      )
+
+      change(atomic_update(:revision, expr(bit_or(revision, 4))))
+    end
+
     update :patch do
       argument(:tag, :string, allow_nil?: false)
       change(atomic_update(:tags, expr(array_add_unique(tags, ^arg(:tag))), cast_atomic?: false))

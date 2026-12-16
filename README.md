@@ -473,3 +473,20 @@ For user-facing changes, use `AshMongoDB.Feed.subscribe!(Item, actor: actor)`. I
 ## Bulk command sizes
 
 Bulk creates and per-record updates split ordered command batches at 1,000 inputs or approximately 8 MiB of encoded attributes. A single item may exceed the batching target but must still fit MongoDB limits. The estimate excludes expressions and envelope overhead. Atomic bulk operations preserve a single transaction across commands within a data-layer call. Query-based writes that need the original match set still retain matching IDs or projections. Use bounded Ash action batches when transactions can be independent.
+
+### Embedded predicates and transformations
+
+```elixir
+require Ash.Query
+import Ash.Expr
+
+Order
+|> Ash.Query.filter(elem_match(lines, item_field("price") > 4 and item_field("qty") > 1))
+|> Ash.Query.calculate(:subtotal, :integer,
+  expr(array_sum(lines, item_field("price") * item_field("qty"))))
+|> Ash.read!()
+```
+
+Use `item_field([])` for the element itself or a literal list of keys for a nested path. Predicates run on one element at a time through MongoDB aggregation expressions. `elem_match` and `array_any` are equivalent. `array_every` succeeds for empty arrays. Null arrays behave like empty arrays. Use `array_filter`, `array_remove_where`, `array_map` and `contains_all` to select or transform elements. `missing(details[:key])` distinguishes absent keys from BSON null. `bson_type` returns the MongoDB type name.
+
+For atomic updates, `merge_objects` is a shallow merge with the right side winning. `array_push_bounded(tags, "new", -5)` retains the last five entries. `array_push_sorted(scores, 42, -1, 3)` keeps the three highest scores. Positive slice counts take the first entries. Use `atomic_min`, `atomic_max` or MongoDB 7 integer expressions `bit_and`, `bit_or`, `bit_xor` and `bit_not` for numeric changes. See [integration tests](test/embedded_query_test.exs).
