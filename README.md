@@ -362,3 +362,26 @@ CI runs the indexed nearest-neighbor test separately on MongoDB Atlas Local 8.0.
 ```sh
 MONGODB_URL='mongodb://127.0.0.1:27189/ash_vector?directConnection=true' mix test --include vector_index test/vector_index_test.exs
 ```
+
+### Driver options on Ash operations
+
+```elixir
+Author
+|> AshMongoDB.Native.read_options(
+  hint: "unique_name",
+  batch_size: 100,
+  allow_disk_use: true,
+  read_preference: :primary
+)
+|> Ash.read!()
+```
+
+Read options apply to the aggregation command, including ordinary Ash reads and counts. Hints name an existing index. Batch size limits cursor batches, while Ash still collects the result. Supported read preferences are `:primary`, `:primary_preferred`, `:secondary`, `:secondary_preferred` and `:nearest`. Use primary reads in transactions. Secondary reads may return stale data. Database and session selection stay under adapter control.
+
+To request acknowledged write concern on resource writes and transaction commits, configure the adapter in the application.
+
+```elixir
+config :ash_mongodb, write_concern: [w: :majority, j: true, wtimeout: 5_000]
+```
+
+The default leaves write concern to the driver and server. Use a positive integer or `:majority` for `:w` and milliseconds for `:wtimeout`. The adapter rejects unacknowledged writes. Driver acknowledgements and outcome metadata describe individual commands and do not independently verify replication.

@@ -30,6 +30,12 @@ defmodule AshMongoDB.DataLayer do
 
   defdelegate repo(r), to: Connection
   def source(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection)
+
+  defp opts(r, %Ash.Changeset{} = c) do
+    concern = if in_transaction?(r), do: [], else: Connection.write_concern()
+    concern ++ Connection.options(r, c)
+  end
+
   defp opts(r, scope), do: Connection.options(r, scope)
 
   def functions(_), do: [Ash.Query.Function.RequiredError | AshMongoDB.Search.functions()]
@@ -77,6 +83,7 @@ defmodule AshMongoDB.DataLayer do
       domain: domain,
       lock: nil,
       search: nil,
+      read_options: [],
       lock_context: nil,
       combinations: [],
       aggregate_branches: nil,
@@ -128,6 +135,8 @@ defmodule AshMongoDB.DataLayer do
          q
          | tenant: Ash.ToTenant.to_tenant(get_in(ctx, [:private, :tenant]), q.resource),
            as_of: get_in(ctx, [:private, :as_of]),
+           read_options:
+             Connection.read_options(get_in(ctx, [:data_layer, :mongo_read_options]) || []),
            search: get_in(ctx, [:data_layer, :mongo_search]),
            lock_context: get_in(ctx, [:data_layer, :mongo_lock]),
            aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),
@@ -146,7 +155,12 @@ defmodule AshMongoDB.DataLayer do
 
   @doc false
   def fetch(r, p, scope) do
-    case Mongo.aggregate(repo(r), source(r), p, opts(r, scope)) do
+    options = Map.get(scope, :read_options, [])
+
+    if in_transaction?(r) and options[:read_preference] not in [nil, %{mode: :primary}],
+      do: raise(ArgumentError, "MongoDB transactions require primary reads")
+
+    case Mongo.aggregate(repo(r), source(r), p, options ++ opts(r, scope)) do
       {:error, e} ->
         {:error, e}
 
@@ -368,7 +382,7 @@ defmodule AshMongoDB.DataLayer do
               Process.delete(__MODULE__)
             end
           end),
-          transaction_retry_timeout_s: retries
+          [transaction_retry_timeout_s: retries] ++ Connection.write_concern()
         )
     end
   end

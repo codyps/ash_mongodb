@@ -6,6 +6,12 @@ defmodule AshMongoDB.Native do
   alias AshMongoDB.{Connection, DataLayer, Document, Pipeline}
   alias Ash.Resource.Info
 
+  @doc "Set index hint, batch size, disk use and read preference on an Ash query."
+  def read_options(query, opts) do
+    Connection.read_options(opts)
+    Ash.Query.set_context(Ash.Query.new(query), %{data_layer: %{mongo_read_options: opts}})
+  end
+
   @doc "Use a MongoDB text index. Execute the resulting query through Ash."
   def text(query, words) when is_binary(words),
     do: stage(query, %{"$match" => %{"$text" => %{"$search" => words}}})

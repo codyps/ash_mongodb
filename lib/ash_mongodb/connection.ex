@@ -25,6 +25,46 @@ defmodule AshMongoDB.Connection do
     end
   end
 
+  @doc false
+  def write_concern do
+    opts = Application.get_env(:ash_mongodb, :write_concern, [])
+    Keyword.validate!(opts, [:w, :j, :wtimeout])
+
+    for pair <- opts do
+      case pair do
+        {:w, n} when n == :majority or (is_integer(n) and n > 0) -> :ok
+        {:j, j} when is_boolean(j) -> :ok
+        {:wtimeout, n} when is_integer(n) and n >= 0 -> :ok
+        _ -> raise ArgumentError, "expected acknowledged MongoDB write concern"
+      end
+    end
+
+    opts
+  end
+
+  @doc false
+  def read_options(opts) do
+    Keyword.validate!(opts, [:hint, :allow_disk_use, :batch_size, :read_preference])
+
+    Enum.map(opts, fn
+      {:read_preference, mode}
+      when mode in [:primary, :secondary, :primary_preferred, :secondary_preferred, :nearest] ->
+        {:read_preference, %{mode: mode}}
+
+      {:batch_size, n} = pair when is_integer(n) and n > 0 ->
+        pair
+
+      {:hint, s} = pair when is_binary(s) and s != "" ->
+        pair
+
+      {:allow_disk_use, b} = pair when is_boolean(b) ->
+        pair
+
+      {key, _} ->
+        raise ArgumentError, "invalid MongoDB read option #{key}"
+    end)
+  end
+
   def options(r, scope) do
     repo = repo(r)
 
