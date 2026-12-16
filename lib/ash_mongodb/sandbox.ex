@@ -51,6 +51,13 @@ defmodule AshMongoDB.Sandbox do
     end
   end
 
+  @doc """
+  Wait for pending cleanup and release checkouts whose owners have exited.
+  Register this with ExUnit.after_suite/1 to keep the VM alive during cleanup.
+  Active checkouts are left alone.
+  """
+  def drain, do: GenServer.call(__MODULE__, :drain, :infinity)
+
   def checkin, do: GenServer.call(__MODULE__, {:checkin, self()}, :infinity)
   def allow(owner, client), do: GenServer.call(__MODULE__, {:allow, owner, client})
 
@@ -113,6 +120,20 @@ defmodule AshMongoDB.Sandbox do
     else
       {:reply, nil, s}
     end
+  end
+
+  def handle_call(:drain, _, state) do
+    {result, state} =
+      Enum.reduce(Map.keys(state.owners), {:ok, state}, fn pid, {status, state} ->
+        if Process.alive?(pid) do
+          {status, state}
+        else
+          {result, state} = release(pid, state)
+          {if(result == :ok, do: status, else: result), state}
+        end
+      end)
+
+    {:reply, result, state}
   end
 
   def handle_call({:checkin, pid}, _, s) do

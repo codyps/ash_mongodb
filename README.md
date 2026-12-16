@@ -192,7 +192,13 @@ Each checkout gets a fresh database per topology and context tenant. Set up inde
 
 In synchronous tests with a single checkout, `AshMongoDB.Sandbox.share()` gives all processes access. For a process-local rollback scope, `AshMongoDB.Sandbox.rollback(Author, fn -> ... end)` returns the callback result and aborts the transaction. Run it outside any existing transaction.
 
-The sandbox monitors the owner and drops its database on exit. Call `checkin/0` in the owner process for synchronous cleanup. Transactions can commit normally inside a test. An abrupt VM shutdown may leave test databases behind.
+The sandbox monitors the owner and drops its databases on exit. Add the following to `test/test_helper.exs` after starting the sandbox so short test runs wait for the final database drops.
+
+```elixir
+ExUnit.after_suite(fn _ -> :ok = AshMongoDB.Sandbox.drain() end)
+```
+
+`drain/0` leaves active checkouts alone. Call `checkin/0` in the owner process for synchronous cleanup. Transactions can commit normally inside a test. An abrupt VM shutdown may leave test databases behind.
 
 ## Expression and storage boundaries
 

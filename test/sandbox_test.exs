@@ -2,6 +2,32 @@ defmodule SandboxTest do
   use ExUnit.Case, async: true
   alias AshMongoDB.Sandbox
 
+  test "drain waits for multi-database cleanup and preserves live owners" do
+    :ok = Sandbox.checkout()
+    Ash.create!(Author, %{name: "alive"})
+
+    task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout()
+
+        for tenant <- ["alpha", "beta"] do
+          Ash.create!(TenantItem, %{name: "temporary"}, tenant: tenant)
+          AshMongoDB.Connection.options(TenantItem, %{tenant: tenant})
+        end
+      end)
+
+    ref = Process.monitor(task.pid)
+    databases = Task.await(task)
+    assert_receive {:DOWN, ^ref, :process, _, _}, 2000
+    :ok = Sandbox.drain()
+
+    for opts <- databases do
+      assert Enum.to_list(Mongo.show_collections(TestRepo, opts)) == []
+    end
+
+    assert [%{name: "alive"}] = Ash.read!(Author)
+  end
+
   test "independent checkouts, inherited tasks and explicit allowances" do
     assert_raise RuntimeError, fn -> Sandbox.options(TestRepo) end
     assert {:error, :not_owner} = Sandbox.checkin()

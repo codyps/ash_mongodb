@@ -18,4 +18,5 @@ Logger.configure(level: :warning)
 
 Application.put_env(:ash_mongodb, :repos, %{ArchiveRepo => SecondaryRepo})
 {:ok, _} = AshMongoDB.Sandbox.start_link(repos: [TestRepo, SecondaryRepo])
+ExUnit.after_suite(fn _ -> :ok = AshMongoDB.Sandbox.drain() end)
 Code.require_file("resources.exs", __DIR__)
