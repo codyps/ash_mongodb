@@ -1,0 +1,60 @@
+name: Publish to Hex
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hex-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      unpublished: ${{ steps.check.outputs.unpublished }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18.4"
+      - name: Check release version and registry
+        id: check
+        run: bash .github/scripts/check-release.sh
+      - name: Build the package and HexDocs without publishing
+        run: |
+          mix deps.get --check-locked
+          mix hex.publish --dry-run --yes
+
+  publish:
+    needs: [verify, package]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.package.outputs.unpublished == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: hexpm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18.4"
+      - name: Publish package and docs with Hex Workload Identity
+        run: |
+          mix deps.get --check-locked
+          mix hex.publish --yes

@@ -394,3 +394,27 @@ config :ash_mongodb, write_concern: [w: :majority, j: true, wtimeout: 5_000]
 ```
 
 The default leaves write concern to the driver and server. Use a positive integer or `:majority` for `:w` and milliseconds for `:wtimeout`. The adapter rejects unacknowledged writes. Driver acknowledgements and outcome metadata describe individual commands and do not independently verify replication.
+
+## Publishing releases
+
+The [release workflow](https://github.com/codyps/ash_mongodb/actions/workflows/release.yml) publishes the package and HexDocs on a pushed `v<version>` tag. **Run workflow** in GitHub Actions always performs a dry run, even on a tag. Run `mix hex.publish --dry-run --yes` locally in the default dev environment to preview the package and docs.
+
+### First release
+
+[Hex Workload Identity](https://hex.pm/docs/workload-identity) requires an existing public package. A full owner with two-factor authentication must complete these steps once.
+
+1. Run the release workflow manually on the intended commit on main. Confirm both integration jobs and the package preview pass.
+2. From a clean checkout of that commit, run `mix deps.get --check-locked`, `mix hex.user auth` and `mix hex.publish`. Review the contents and confirm publication interactively. See [Hex publishing](https://hex.pm/docs/publish).
+3. On the Hex package page, open **Settings → Workload identities**. Set repository owner to `codyps`, repository to `ash_mongodb`, workflow to `release.yml` and environment to `hexpm`. Leave `HEX_API_KEY` unset in GitHub Actions.
+4. Once the version is visible on Hex, push its matching Git tag as below. The workflow skips versions already published.
+
+### Later releases
+
+Update `@version` in `mix.exs` and merge the change into main. From the exact release commit, create and push the matching tag. For example, for version 0.1.1 run the following commands.
+
+```sh
+git tag -a v0.1.1 -m "Release 0.1.1"
+git push origin refs/tags/v0.1.1
+```
+
+The workflow verifies main ancestry and version equality, checks the Hex registry, builds package and documentation, and runs the complete integration suite. Only the publish job can request an OIDC token. The GitHub environment `hexpm` allows deployments from tags matching `v*` only. Keep release tag creation restricted to trusted maintainers. For an additional human approval step, enable staged publishing on Hex. If publication fails, check the registry and rerun the failed tag workflow after resolving the cause. The workflow never uses `--replace`.
