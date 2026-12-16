@@ -976,7 +976,50 @@ defmodule AshMongoDB.Pipeline do
   def supported?(%_{}), do: false
   def supported?(_), do: true
 
-  defp operation(r, op, args) do
+  # Use server Unicode case matching for literal operands. Quote pattern
+  # fragments so a value cannot change the comparison into a regex query.
+  defp operation(r, op, [%Ref{attribute: %{type: Ash.Type.CiString}} = ref, value] = args)
+       when op in [:==, :!=, :contains, :string_starts_with, :string_ends_with, :in] do
+    values =
+      if op == :in and (is_list(value) or is_struct(value, MapSet)),
+        do: Enum.to_list(value),
+        else: [value]
+
+    if Enum.all?(values, &(is_binary(&1) or is_struct(&1, Ash.CiString))) do
+      {steps, field} = expr(r, ref)
+
+      patterns =
+        Enum.map(values, fn v ->
+          text = Regex.escape(to_string(v))
+
+          pattern =
+            case op do
+              :contains -> text
+              :string_starts_with -> "\\A" <> text
+              :string_ends_with -> text <> "\\z"
+              _ -> "\\A" <> text <> "\\z"
+            end
+
+          %{"$regexMatch" => %{"input" => field, "regex" => literal(pattern), "options" => "i"}}
+        end)
+
+      check =
+        case patterns do
+          [] -> false
+          [single] when op == :!= -> %{"$not" => [single]}
+          [single] -> single
+          many -> %{"$or" => many}
+        end
+
+      {steps, %{"$cond" => [%{"$eq" => [nullable(field), nil]}, nil, check]}}
+    else
+      general_operation(r, op, args)
+    end
+  end
+
+  defp operation(r, op, args), do: general_operation(r, op, args)
+
+  defp general_operation(r, op, args) do
     {vs, p} =
       Enum.map_reduce(args, [], fn x, p ->
         {s, v} = expr(r, x)

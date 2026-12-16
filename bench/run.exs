@@ -271,7 +271,7 @@ defmodule Bench do
       )
     end
 
-    if System.get_env("DEEP_JOIN") == "1" do
+    if System.get_env("DEEP_JOIN") in ["1", "db"] do
       measure(
         "deep_exists",
         samples,
@@ -363,9 +363,16 @@ defmodule Bench do
   end
 
   defp measure(name, n, run, check) do
+    resources =
+      if name == "deep_exists" and System.get_env("DEEP_JOIN") == "db",
+        do: [Bench.MongoDB, Bench.Postgres],
+        else: @resources
+
     times =
       for i <- 1..(n + 10),
-          r <- Enum.drop(@resources, rem(i, 3)) ++ Enum.take(@resources, rem(i, 3)),
+          r <-
+            Enum.drop(resources, rem(i, length(resources))) ++
+              Enum.take(resources, rem(i, length(resources))),
           reduce: %{} do
         acc ->
           {us, result} = :timer.tc(fn -> run.(r, i) end)
@@ -373,7 +380,7 @@ defmodule Bench do
           if i > 10, do: Map.update(acc, r, [us], &[us | &1]), else: acc
       end
 
-    for r <- @resources do
+    for r <- resources do
       sorted = Enum.sort(times[r])
       ^n = length(sorted)
 

@@ -115,4 +115,17 @@ defmodule RoadmapTest do
     Ash.destroy!(folder)
     assert is_nil(Ash.get!(FolderItem, linked.id).link_id)
   end
+
+  test "case-insensitive literal comparisons support accents and escape metacharacters" do
+    Ash.create!(Entry, %{account: "1", number: 1, handle: "Zoë.*"})
+    assert [_] = Ash.read!(Ash.Query.filter(Entry, handle == "ZOË.*"))
+
+    assert [_] =
+             Ash.read!(
+               Ash.Query.filter(Entry, handle in ["Z", "ZOË.*"] and contains(handle, "OË."))
+             )
+
+    assert [] = Ash.read!(Ash.Query.filter(Entry, handle == "Z.*"))
+    assert [] = Ash.read!(Ash.Query.filter(Entry, handle != "zoË.*"))
+  end
 end
