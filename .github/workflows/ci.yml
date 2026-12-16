@@ -48,3 +48,25 @@ jobs:
         run: |
           mix deps.get --check-locked
           mix run run.exs
+
+  vector-index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      atlas:
+        image: mongodb/mongodb-atlas-local:8.0
+        ports:
+          - 27189:27017
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18.4"
+      - name: Verify indexed nearest neighbors on Atlas Local
+        env:
+          MIX_ENV: test
+          MONGODB_URL: mongodb://127.0.0.1:27189/ash_vector?directConnection=true
+        run: |
+          mix deps.get --check-locked
+          mix test --include vector_index test/vector_index_test.exs

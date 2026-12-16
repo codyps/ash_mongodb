@@ -1,5 +1,5 @@
 Application.put_env(:ash, :default_string_length_count, :codepoints)
-ExUnit.start()
+ExUnit.start(exclude: [:vector_index])
 Application.put_env(:ash_mongodb, :sandbox, true)
 Application.put_env(:ash, :validate_domain_config_inclusion?, false)
 Logger.configure(level: :warning)
