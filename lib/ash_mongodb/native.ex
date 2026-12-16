@@ -266,52 +266,16 @@ defmodule AshMongoDB.Native do
     end)
   end
 
-  @doc "Open a change cursor. Enumerate in the opening process. No Ash action is replayed."
+  @doc "Open a raw physical change stream for trusted backend consumers."
   def watch!(r, opts \\ []) do
     raw_scope!(r)
+    AshMongoDB.ChangeStream.open(r, DataLayer.source(r), opts)
+  end
 
-    opts =
-      Keyword.validate!(opts, [
-        :tenant,
-        :on_resume_token,
-        :resume_after,
-        :start_after,
-        :batch_size,
-        :max_time
-      ])
-
-    if Mongo.get_session([]),
-      do: raise(ArgumentError, "change streams cannot run inside a transaction")
-
-    options =
-      [full_document: "updateLookup"] ++
-        Keyword.drop(opts, [:tenant, :on_resume_token]) ++ Connection.options(r, Map.new(opts))
-
-    case Mongo.watch_collection(
-           Connection.repo(r),
-           DataLayer.source(r),
-           [],
-           opts[:on_resume_token],
-           options
-         ) do
-      {:error, e} ->
-        raise e
-
-      cursor ->
-        Stream.map(cursor, fn event ->
-          doc = event["fullDocument"]
-
-          Ash.Notifier.Notification.new(r,
-            data: if(doc, do: Document.load(r, doc)),
-            metadata: %{
-              operation: event["operationType"],
-              key: event["documentKey"],
-              resume_token: event["_id"],
-              tenant: opts[:tenant]
-            }
-          )
-        end)
-    end
+  @doc "Watch an entire database as raw change documents. Includes other collections and internal writes."
+  def watch_database!(r, opts \\ []) do
+    raw_scope!(r)
+    AshMongoDB.ChangeStream.open(r, 1, opts)
   end
 
   defp raw_scope!(r) do

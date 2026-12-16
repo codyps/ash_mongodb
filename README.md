@@ -567,3 +567,18 @@ Atlas.hybrid!(words, nearest, weights: [1, 2], limit: 10, actor: actor)
 Use `autocomplete?: true` with an autocomplete mapping or `synonyms: "name"` on a text index without fuzzy matching. Optional record calculations include `highlights`, `score_details` and `search_token`. Pass the last token as `after: token` on the same search without an outer sort. Use trusted search fields. Filter paths require compatible index mappings, including token mappings for string equality. Attribute tenancy adds an index filter automatically. Both search types accept scalar `filter:` equalities and `prefilter_fields:` to copy eligible top-level Ash equality filters into the index query. Outer Ash filters remain in place. Use `exact?: true` on vector reads for exhaustive search. `SearchIndex.vector_definition/4` builds definitions with `:none`, `:scalar` or `:binary` quantization.
 
 Hybrid search merges two independently authorized reads in Elixir using weighted reciprocal ranks, with a constant of 60 and a default candidate pool of at least 50 per branch. It returns `calculations.fusion_score`. Use the same actor, resource and tenant. The reads can observe different moments. For authorized counts and grouped facets, use the search query as input to `Analytics.facets!/2`. Its input bounds apply.
+
+## Change data capture
+
+`Native.watch!(Event, operations: [:update, :delete], images: :required)` requests physical images from a collection provisioned with `changeStreamPreAndPostImages: %{enabled: true}`. Use `:when_available` to tolerate missing images. The default remains update lookup. Metadata includes `before`, `updated_fields`, `changed_paths`, `removed_paths`, `truncated_arrays`, session and transaction identifiers and timestamps when present. `Native.watch_database!(Event)` yields raw database events, including internal writes. These APIs are for trusted consumers and bypass authorization.
+
+```elixir
+AshMongoDB.Consumer.run!(Event, "billing", fn event ->
+  deliver_idempotently(event)
+  :ok
+end, operations: [:insert, :update], lease_ms: 60_000)
+```
+
+A named group has a single active owner per collection and database. Competing callers get `:busy`. The consumer renews its server-time lease and checks ownership at acknowledgement. Stop and restart with the same group and filters to replay from the checkpoint. Handle duplicates. The driver attempts cursor recovery, followed by bounded exponential backoff when the cursor closes. Supervise the worker for raised errors. History loss requires rebuilding state. The first run starts at the current operation time.
+
+Return `{:dead_letter, "reason"}` to store a resume token, key and diagnostic in `__ash_dead_letters` and advance. Other failures leave the event unacknowledged. Keep reasons free of sensitive data. For trusted listeners use `Consumer.dispatch(event, {:notifier, MyNotifier})` or `Consumer.dispatch(event, {:pubsub, MyApp.PubSub, "internal"})` with Phoenix PubSub installed. These are physical notifications with no Ash action. Only send user-visible records through an authorized read.

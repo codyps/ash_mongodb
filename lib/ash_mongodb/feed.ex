@@ -13,7 +13,7 @@ defmodule AshMongoDB.Feed do
   @doc "Resume a trusted physical change stream at its last acknowledged event."
   def resume!(r, name, opts \\ []) when is_binary(name) do
     driver = Connection.options(r, Map.new(opts))
-    opts = Keyword.validate!(opts, [:tenant, :batch_size, :max_time])
+    opts = Keyword.validate!(opts, [:tenant, :batch_size, :max_time, :operations, :images])
 
     case Mongo.find_one(Connection.repo(r), @collection, key(r, name), driver) do
       {:error, error} -> raise error
