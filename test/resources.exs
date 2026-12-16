@@ -437,6 +437,7 @@ defmodule Measurement do
   attributes do
     uuid_primary_key(:id)
     attribute(:point, Coordinates, public?: true)
+    attribute(:embedding, :vector, public?: true, constraints: [dimensions: 2])
 
     attribute(:span, :range,
       public?: true,
@@ -453,6 +454,8 @@ defmodule Measurement do
       expr(composite_type(%{x: amount, y: amount + 1}, Coordinates))
     )
 
+    calculate(:l2, :float, expr(vector_l2_distance(embedding, [1.0, 0.0])))
+    calculate(:cosine, :float, expr(vector_cosine_distance(embedding, [1.0, 0.0])))
     calculate(:lo, :integer, expr(range_lower(span)))
     calculate(:hi, :integer, expr(range_upper(span)))
   end

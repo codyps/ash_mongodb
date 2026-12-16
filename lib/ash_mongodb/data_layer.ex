@@ -27,7 +27,7 @@ defmodule AshMongoDB.DataLayer do
   def source(r), do: Spark.Dsl.Extension.get_opt(r, [:mongodb], :collection)
   defp opts(r, scope), do: Connection.options(r, scope)
 
-  def functions(_), do: [Ash.Query.Function.RequiredError]
+  def functions(_), do: [Ash.Query.Function.RequiredError | AshMongoDB.Search.functions()]
 
   def can?(_, {:lock, :for_update}), do: true
   def can?(_, :combine), do: true

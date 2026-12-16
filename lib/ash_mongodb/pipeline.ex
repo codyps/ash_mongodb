@@ -488,6 +488,7 @@ defmodule AshMongoDB.Pipeline do
   defp expr(r, %Ash.Query.Function.RangeContains{arguments: [x, %DateTime{} = date]}),
     do: operation(r, :range_contains, [x, AshMongoDB.Ranges.bound(date)])
 
+  defp expr(_, %Ash.Vector{} = v), do: {[], literal(Ash.Vector.to_list(v))}
   defp expr(_, %Ash.Range{} = v), do: {[], literal(AshMongoDB.Ranges.dump(v))}
 
   defp expr(r, %Ash.Query.Function.Type{arguments: [x, t | _]}) do
@@ -639,7 +640,7 @@ defmodule AshMongoDB.Pipeline do
     :if => "$cond"
   }
   @supported Map.keys(@operators) ++
-               ~w(composite_type range_lower range_upper range_contains range_overlaps range_adjacent || && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
+               ~w(like ilike vector_cosine_distance vector_l2_distance trigram_similarity composite_type range_lower range_upper range_contains range_overlaps range_adjacent || && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
   defp fragment_operator([{:raw, "($" <> _} | _] = parts) do
     template =
       Enum.map_join(parts, fn
@@ -676,6 +677,7 @@ defmodule AshMongoDB.Pipeline do
              NaiveDateTime,
              Decimal,
              Ash.Range,
+             Ash.Vector,
              Ash.CiString,
              MapSet,
              Duration

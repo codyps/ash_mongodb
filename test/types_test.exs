@@ -53,4 +53,37 @@ defmodule TypesTest do
                MapSet.new(Enum.filter(rows, &Ash.Range.contains?(&1.span, n)), & &1.id)
     end
   end
+
+  test "SQL patterns match whole strings and quote regex punctuation" do
+    for name <- ["A.abc", "A?abc", "a.abc", "A%abc", "A_abc"],
+        do: Ash.create!(Author, %{name: name})
+
+    pat = "A._b%"
+    assert [%{name: "A.abc"}] = Author |> Ash.Query.filter(like(name, ^pat)) |> Ash.read!()
+    assert 2 == Author |> Ash.Query.filter(ilike(name, "a.%")) |> Ash.count!()
+    assert [%{name: "A%abc"}] = Author |> Ash.Query.filter(like(name, "A\\%%")) |> Ash.read!()
+    assert [%{name: "A_abc"}] = Author |> Ash.Query.filter(like(name, "A\\_%")) |> Ash.read!()
+  end
+
+  test "trigrams count distinct padded word fragments" do
+    for name <- ["Word", "two words", "unrelated"], do: Ash.create!(Author, %{name: name})
+
+    assert [%{name: "Word"}] =
+             Author |> Ash.Query.filter(trigram_similarity(name, "word") == 1.0) |> Ash.read!()
+
+    assert 2 == Author |> Ash.Query.filter(trigram_similarity(name, "word") > 0.2) |> Ash.count!()
+  end
+
+  test "vector operators support filtering and sorting, missing and zero vectors" do
+    for v <- [[1, 0], [0, 1], [-1, 0], [0, 0], nil], do: Ash.create!(Measurement, %{embedding: v})
+    rows = Measurement |> Ash.Query.load([:cosine, :l2]) |> Ash.Query.sort(:l2) |> Ash.read!()
+    assert Enum.map(rows, & &1.cosine) == [0.0, nil, 1.0, 2.0, nil]
+
+    assert [%{embedding: vector}] =
+             Measurement
+             |> Ash.Query.filter(vector_l2_distance(embedding, [0.0, 1.0]) < 0.5)
+             |> Ash.read!()
+
+    assert Ash.Vector.to_list(vector) == [0.0, 1.0]
+  end
 end

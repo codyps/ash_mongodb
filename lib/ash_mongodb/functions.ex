@@ -68,6 +68,16 @@ defmodule AshMongoDB.Functions do
   defp reject(list, value),
     do: %{"$filter" => %{"input" => list, "cond" => %{"$ne" => ["$$this", value]}}}
 
+  defp strict(op, args)
+       when op in [
+              :like,
+              :ilike,
+              :trigram_similarity,
+              :vector_l2_distance,
+              :vector_cosine_distance
+            ],
+       do: AshMongoDB.Search.compile(op, args)
+
   defp strict(:round, [x]), do: strict(:round, [x, 0])
 
   defp strict(:round, [x, precision]) do

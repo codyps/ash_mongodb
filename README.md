@@ -289,6 +289,8 @@ ExUnit.after_suite(fn _ -> :ok = AshMongoDB.Sandbox.drain() end)
 
 ## Expression and storage boundaries
 
+Use `like(name, "A_%")` or `ilike(name, ^pattern)` with literal or pinned SQL wildcard patterns. A backslash quotes the next character. `trigram_similarity/2` compares sets of padded word trigrams using MongoDB lowercasing. `vector_l2_distance/2` and `vector_cosine_distance/2` operate on Ash vectors stored as numeric arrays. Both compute exact distances per document. Unequal dimensions and cosine distance from a zero vector return nil. These expressions do not create or require a vector search index.
+
 Composite Ash types store tuples as BSON documents using their declared component names and storage aliases. Use `point[:x]` in filters and `composite_type(%{x: amount, y: amount + 1}, Coordinates)` in calculations. Ash ranges support `range_contains`, `range_overlaps`, `range_adjacent`, `range_lower` and `range_upper`. UTC range boundaries use integer microseconds. Extracting an endpoint as a BSON date has millisecond precision.
 
 In addition to arithmetic, comparisons and boolean logic, the compiler supports array membership, intersection and indexing, map paths, string search and splitting, nil-aware comparisons and date arithmetic. See [the extended integration tests](test/extended_test.exs) for examples. MongoDB dates retain millisecond precision. The tests cover UTC and naive timestamps, dates, decimals, arrays, maps, UUIDs and scalar attributes.

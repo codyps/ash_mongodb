@@ -59,6 +59,7 @@ defmodule AshMongoDB.Document do
   end
 
   defp native(_, _, nil), do: nil
+  defp native(_, _, %Ash.Vector{} = v), do: Ash.Vector.to_list(v)
   defp native(_, _, %Ash.Range{} = value), do: AshMongoDB.Ranges.dump(value)
   defp native({:array, t}, c, vs), do: Enum.map(vs, &native(t, c[:items] || [], &1))
 
