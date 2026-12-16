@@ -3,6 +3,9 @@ defmodule TestDomain do
 
   resources do
     resource(Author)
+    resource(AuthorView)
+    resource(AuthorSummary)
+    resource(SummaryView)
     resource(Post)
     resource(Follow)
     resource(Entry)
@@ -839,6 +842,38 @@ defmodule Inventory do
 
     update :edit do
       change(optimistic_lock(:revision))
+    end
+  end
+end
+
+for {resource, source, mode, collection} <- [
+      {AuthorView, Author, :view, "visible_authors"},
+      {AuthorSummary, Author, :materialized, "author_summary"},
+      {SummaryView, AuthorSummary, :view, "summary_view"}
+    ] do
+  defmodule resource do
+    use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+    @source source
+    @mode mode
+    @collection collection
+    mongodb do
+      repo(TestRepo)
+      collection(@collection)
+
+      read_model(
+        source: @source,
+        mode: @mode,
+        pipeline: [%{"$match" => %{"score" => %{"$gt" => 0}}}, %{"$project" => %{"score" => 1}}]
+      )
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:score, :integer, public?: true)
+    end
+
+    actions do
+      defaults([:read])
     end
   end
 end

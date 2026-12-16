@@ -10,6 +10,7 @@ defmodule AshMongoDB.Consumer do
     opts =
       Keyword.validate!(opts, [
         :tenant,
+        :initialize,
         :operations,
         :images,
         :max_time,
@@ -31,7 +32,6 @@ defmodule AshMongoDB.Consumer do
     repo = Connection.repo(r)
     token = Ash.UUID.generate()
     scope = %{repo: repo, driver: driver, id: id, owner: token, opts: opts}
-    {:ok, %{"operationTime" => time}} = Mongo.command(repo, [hello: 1], driver)
     claim = %{"_id" => id, "$expr" => %{"$lte" => [%{"$ifNull" => ["$until", "$$NOW"]}, "$$NOW"]}}
 
     {:ok, _} =
@@ -39,16 +39,22 @@ defmodule AshMongoDB.Consumer do
         repo,
         @groups,
         %{"_id" => id},
-        %{"$setOnInsert" => %{"start" => time}},
+        %{"$setOnInsert" => %{"collection" => DataLayer.source(r)}},
         [upsert: true] ++ driver
       )
+
+    # startAtOperationTime is inclusive. The checkpoint insertion establishes
+    # a barrier after any existing events on the source collection.
+    {:ok, %{"operationTime" => time}} = Mongo.command(repo, [hello: 1], driver)
+    [acquire] = renew(scope)
+    acquire = put_in(acquire, ["$set", "start"], %{"$ifNull" => ["$start", time]})
 
     {:ok, res} =
       Mongo.find_one_and_update(
         repo,
         @groups,
         claim,
-        renew(scope),
+        [acquire],
         [return_document: :after] ++ driver
       )
 
@@ -57,6 +63,7 @@ defmodule AshMongoDB.Consumer do
       heartbeat = Task.async(fn -> heartbeat(scope, Process.monitor(owner)) end)
 
       try do
+        if !res.value["token"] && opts[:initialize], do: :ok = opts[:initialize].()
         consume(r, scope, fun, opts[:limit], opts[:retries])
       after
         send(heartbeat.pid, :stop)

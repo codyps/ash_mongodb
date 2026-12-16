@@ -582,3 +582,24 @@ end, operations: [:insert, :update], lease_ms: 60_000)
 A named group has a single active owner per collection and database. Competing callers get `:busy`. The consumer renews its server-time lease and checks ownership at acknowledgement. Stop and restart with the same group and filters to replay from the checkpoint. Handle duplicates. The driver attempts cursor recovery, followed by bounded exponential backoff when the cursor closes. Supervise the worker for raised errors. History loss requires rebuilding state. The first run starts at the current operation time.
 
 Return `{:dead_letter, "reason"}` to store a resume token, key and diagnostic in `__ash_dead_letters` and advance. Other failures leave the event unacknowledged. Keep reasons free of sensitive data. For trusted listeners use `Consumer.dispatch(event, {:notifier, MyNotifier})` or `Consumer.dispatch(event, {:pubsub, MyApp.PubSub, "internal"})` with Phoenix PubSub installed. These are physical notifications with no Ash action. Only send user-visible records through an authorized read.
+
+## Views and materialized read models
+
+Declare a separate resource with read actions only and the projected attributes. The target collection belongs exclusively to this resource. Use stored field names in trusted pipelines.
+
+```elixir
+mongodb do
+  repo(MyApp.Mongo)
+  collection("author_summary")
+  read_model(
+    source: Author,
+    mode: :materialized,
+    pipeline: [%{"$match" => %{"score" => %{"$gt" => 0}}},
+               %{"$project" => %{"score" => 1}}]
+  )
+end
+```
+
+For a MongoDB view, use `mode: :view` and `AshMongoDB.ReadModel.migrate(AuthorSummary)`. Pass the exact old pipeline with `previous:` for reviewed changes or rollback. For materializations, `ReadModel.refresh!(AuthorSummary)` replaces the entire target via `$out`. With `mode: :merge` the operation upserts results via `$merge` and leaves unrelated IDs in place. Run `mix ash_mongodb.rebuild MyApp.AuthorSummary` for a full rebuild in dependency order. Use `--tenant` for context tenancy. Pause followers before rebuilding or changing definitions.
+
+`ReadModel.follow!(AuthorSummary)` initializes a baseline and follows source changes with a durable consumer checkpoint. It supports document-local, ID-preserving match, set, addFields and project stages. Only use deterministic expressions on the current source document. It re-queries the current projection for every changed ID and removes rows that leave the filter. Rebuild grouped models explicitly. Provisioning and refresh bypass source actions, so use dedicated non-temporal sources without authorizers, attribute tenancy or base filters. Apply access controls on the target.

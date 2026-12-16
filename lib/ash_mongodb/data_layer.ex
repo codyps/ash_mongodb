@@ -16,6 +16,7 @@ defmodule AshMongoDB.DataLayer do
       prefer_transaction?: [type: :boolean, default: true],
       write_retry_seconds: [type: :non_neg_integer],
       reference_messages: [type: :keyword_list, default: []],
+      read_model: [type: :keyword_list],
       references: [type: {:list, :atom}, default: []],
       on_delete: [type: :keyword_list, default: []],
       previous_values: [type: {:list, :atom}, default: []],
