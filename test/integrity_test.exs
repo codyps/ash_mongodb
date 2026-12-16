@@ -47,4 +47,29 @@ defmodule IntegrityTest do
     assert {:error, _} = Ash.destroy(parent)
     assert Ash.count!(FolderItem) == 1
   end
+
+  test "nested restrictions roll back a whole tree before a successful cascade", %{folder: folder} do
+    [first, second] = for _ <- 1..2, do: Ash.create!(FolderItem, %{folder_id: folder.id})
+    for item <- [first, second], do: Ash.create!(FolderNote, %{item_id: item.id})
+    pin = Ash.create!(FolderNote, %{pin_id: second.id})
+    assert {:error, _} = Ash.destroy(folder)
+    assert Ash.count!(Folder) == 1
+    assert Ash.count!(FolderItem) == 2
+    assert Ash.count!(FolderNote) == 3
+    Ash.destroy!(pin)
+    Ash.destroy!(folder)
+    assert Ash.count!(FolderItem) == 0
+    assert Ash.count!(FolderNote) == 0
+  end
+
+  test "self-referencing hierarchies allow trees and roll back cycles", %{folder: root} do
+    child = Ash.create!(Folder, %{parent_id: root.id})
+    root = Ash.update!(root, %{parent_id: child.id})
+    assert {:error, err} = Ash.destroy(root)
+    assert Exception.message(err) =~ "cyclic cascade"
+    assert Ash.count!(Folder) == 2
+    root = Ash.update!(root, %{parent_id: nil})
+    Ash.destroy!(root)
+    assert Ash.count!(Folder) == 0
+  end
 end

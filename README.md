@@ -353,7 +353,7 @@ Proximity results include `record.calculations.distance_meters`. Indexed vector 
 
 On the child resource set `references([:folder])` in the MongoDB block. On the parent set `on_delete(items: :restrict)` or `on_delete(items: :cascade)` for the corresponding direct has-many or has-one relationship. See [the integration tests](test/integrity_test.exs).
 
-References must point to a single primary key on the same topology with matching tenancy. These checks exclude temporal resources and filtered parent relationships. Child writes lock the referenced parent inside their transaction, so conflicting deletes can require a retry. Restrictions run before cascades. A cascade physically deletes matching leaf documents without executing Ash child actions, policies or notifications. Use only for exclusively owned records and index the foreign key. For application-level side effects use explicit Ash actions. External writes bypass these checks.
+References must point to a single primary key on the same topology with matching tenancy. These checks exclude temporal resources and filtered parent relationships. Child writes lock the referenced parent inside their transaction, so conflicting deletes can require a retry. Restrictions run before cascades at each level. Cascades follow nested rules in the same transaction. Cycles and blocked descendants roll back the operation. A cascade physically deletes matching documents without executing Ash child actions, policies or notifications. Use only for exclusively owned records and index the foreign key. For application-level side effects use explicit Ash actions. External writes bypass these checks.
 
 ### Live vector index test
 

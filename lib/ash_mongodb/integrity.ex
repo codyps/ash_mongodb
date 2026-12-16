@@ -79,8 +79,23 @@ defmodule AshMongoDB.Integrity do
     :ok
   end
 
-  # Physical cascades are deliberately limited to leaf collections.
   def delete(r, c, doc) do
+    delete_tree(r, c, doc, MapSet.new())
+    {:ok, AshMongoDB.WriteResult.load(r, :destroy, doc, nil, c)}
+  end
+
+  defp delete_tree(r, c, doc, ancestors) do
+    key = {r, doc["_id"]}
+
+    if MapSet.member?(ancestors, key) do
+      DataLayer.rollback(
+        r,
+        Ash.Error.Changes.InvalidChanges.exception(fields: [], message: "cyclic cascade")
+      )
+    end
+
+    ancestors = MapSet.put(ancestors, key)
+
     for {key, mode} <- Enum.sort_by(rules(r), fn {_, mode} -> mode == :cascade end) do
       rel = Info.relationship(r, key)
       child = rel.destination
@@ -124,10 +139,17 @@ defmodule AshMongoDB.Integrity do
           end
 
         :cascade ->
-          if rules(child) != [], do: raise(ArgumentError, "cascade destination must be a leaf")
-
-          with {:error, e} <- Mongo.delete_many(repo, coll, selector, opts),
-               do: DataLayer.rollback(r, e)
+          if rules(child) == [] do
+            with {:error, e} <- Mongo.delete_many(repo, coll, selector, opts),
+                 do: DataLayer.rollback(r, e)
+          else
+            # Resolve descendants inside the same transaction. Nested resources
+            # may have their own restrictions, including on other branches.
+            case DataLayer.fetch(child, [%{"$match" => selector}], c) do
+              {:error, e} -> DataLayer.rollback(r, e)
+              {:ok, rows} -> Enum.each(rows, &delete_tree(child, c, &1, ancestors))
+            end
+          end
 
         _ ->
           raise ArgumentError, "expected :restrict or :cascade"
@@ -141,7 +163,7 @@ defmodule AshMongoDB.Integrity do
              %{"_id" => doc["_id"]},
              Connection.options(r, c)
            ) do
-      {:ok, AshMongoDB.WriteResult.load(r, :destroy, doc, nil, c)}
+      :ok
     else
       {:error, e} ->
         DataLayer.rollback(r, e)

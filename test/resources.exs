@@ -18,6 +18,7 @@ defmodule TestDomain do
     resource(Handle)
     resource(Folder)
     resource(FolderItem)
+    resource(FolderNote)
   end
 end
 
@@ -612,7 +613,8 @@ defmodule Folder do
   mongodb do
     repo(TestRepo)
     collection("folders")
-    on_delete(items: :cascade, bookmarks: :restrict)
+    on_delete(items: :cascade, bookmarks: :restrict, children: :cascade)
+    references([:parent])
   end
 
   attributes do
@@ -620,6 +622,12 @@ defmodule Folder do
   end
 
   relationships do
+    belongs_to(:parent, Folder, public?: true)
+
+    has_many :children, Folder do
+      destination_attribute(:parent_id)
+    end
+
     has_many :items, FolderItem do
       destination_attribute(:folder_id)
     end
@@ -630,7 +638,8 @@ defmodule Folder do
   end
 
   actions do
-    defaults([:read, :create, :destroy])
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
   end
 end
 
@@ -641,6 +650,7 @@ defmodule FolderItem do
     repo(TestRepo)
     collection("folder_items")
     references([:folder, :bookmark])
+    on_delete(notes: :cascade, pins: :restrict)
   end
 
   attributes do
@@ -650,6 +660,14 @@ defmodule FolderItem do
   relationships do
     belongs_to(:folder, Folder, public?: true)
     belongs_to(:bookmark, Folder, public?: true)
+
+    has_many :notes, FolderNote do
+      destination_attribute(:item_id)
+    end
+
+    has_many :pins, FolderNote do
+      destination_attribute(:pin_id)
+    end
   end
 
   actions do
@@ -687,5 +705,29 @@ defmodule Handle do
       upsert_fields([:score])
       upsert_condition(expr(handle == "Alpha"))
     end
+  end
+end
+
+defmodule FolderNote do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("folder_notes")
+    references([:item, :pin])
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+  end
+
+  relationships do
+    belongs_to(:item, FolderItem, public?: true)
+    belongs_to(:pin, FolderItem, public?: true)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
   end
 end
