@@ -9,6 +9,10 @@ defmodule AshMongoDB.Schema do
 
   @doc "Return the ordered definitions used for provisioning and code generation."
   def indexes(resource) do
+    for {name, _} <- Spark.Dsl.Extension.get_opt(resource, [:mongodb], :identity_collations, []) do
+      unless Info.identity(resource, name), do: raise(ArgumentError, "unknown identity #{name}")
+    end
+
     custom = Spark.Dsl.Extension.get_opt(resource, [:mongodb], :indexes, [])
     indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ custom
 
@@ -48,6 +52,30 @@ defmodule AshMongoDB.Schema do
         )
   end
 
+  @doc false
+  def collation(_, nil), do: nil
+
+  def collation(r, id) do
+    case Spark.Dsl.Extension.get_opt(r, [:mongodb], :identity_collations, [])[id.name] do
+      nil ->
+        nil
+
+      %{"locale" => locale, "strength" => strength} = value
+      when is_binary(locale) and strength in [1, 2] ->
+        unless !Info.temporal?(r) and Info.multitenancy_strategy(r) != :attribute and
+                 is_nil(id.where) and length(id.keys) == 1 and
+                 Info.attribute(r, hd(id.keys)).type in [Ash.Type.String, Ash.Type.CiString] do
+          raise ArgumentError,
+                "collated identities require one unconditional string key without temporal or attribute tenancy"
+        end
+
+        value
+
+      _ ->
+        raise ArgumentError, "expected a collation with string locale and strength 1 or 2"
+    end
+  end
+
   defp index(r, id) do
     attrs =
       if Info.multitenancy_strategy(r) == :attribute && !id.all_tenants?,
@@ -56,6 +84,8 @@ defmodule AshMongoDB.Schema do
 
     keys = Enum.map(attrs, fn k -> {Document.field(r, k), 1} end)
     index = [name: to_string(id.name), key: keys, unique: !Info.temporal?(r)]
+
+    index = if col = collation(r, id), do: Keyword.put(index, :collation, col), else: index
 
     guards =
       for k <- id.keys, id.nils_distinct?, Info.attribute(r, k).allow_nil? do

@@ -15,6 +15,7 @@ defmodule TestDomain do
     resource(CatalogItem)
     resource(FastItem)
     resource(Place)
+    resource(Handle)
     resource(Folder)
     resource(FolderItem)
   end
@@ -654,5 +655,37 @@ defmodule FolderItem do
   actions do
     default_accept(:*)
     defaults([:create, :read, :update, :destroy])
+  end
+end
+
+defmodule Handle do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("handles")
+    identity_collations(unique_handle: %{"locale" => "en", "strength" => 2})
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:handle, :string, public?: true, allow_nil?: false)
+    attribute(:score, :integer, public?: true)
+  end
+
+  identities do
+    identity(:unique_handle, [:handle])
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :update, :destroy])
+
+    create :guarded do
+      upsert?(true)
+      upsert_identity(:unique_handle)
+      upsert_fields([:score])
+      upsert_condition(expr(handle == "Alpha"))
+    end
   end
 end

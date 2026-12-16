@@ -12,6 +12,7 @@ defmodule AshMongoDB.DataLayer do
       collection: [type: :string, required: true],
       track_updates?: [type: :boolean, default: true],
       validate_documents?: [type: :boolean, default: false],
+      identity_collations: [type: :keyword_list, default: []],
       references: [type: {:list, :atom}, default: []],
       on_delete: [type: :keyword_list, default: []],
       previous_values: [type: {:list, :atom}, default: []],
@@ -428,6 +429,7 @@ defmodule AshMongoDB.DataLayer do
           {key, %{"$eq" => Map.fetch!(d, key)}}
         end)
 
+      collation = AshMongoDB.Schema.collation(r, identity)
       if map_size(match) == 0, do: raise(ArgumentError, "upsert needs at least one key")
 
       cond do
@@ -445,10 +447,26 @@ defmodule AshMongoDB.DataLayer do
         Integrity.enabled?(r, :upsert) or Info.temporal?(r) or not is_nil(c.filter) or
           c.atomics != [] or
             not is_nil(identity && identity.where) ->
-          atomic(r, fn -> conflict_upsert(r, c, keys, d, match, identity && identity.where) end)
+          atomic(r, fn ->
+            if collation do
+              # Apply ICU only to identity lookup. Guards and expressions retain binary semantics.
+              case Mongo.find_one(
+                     repo(r),
+                     source(r),
+                     match,
+                     [projection: %{"_id" => 1}, collation: collation] ++ opts(r, c)
+                   ) do
+                nil -> insert(r, d, c, :upsert)
+                {:error, _} = error -> error
+                %{"_id" => id} -> conflict_upsert(r, c, keys, d, %{"_id" => %{"$eq" => id}}, nil)
+              end
+            else
+              conflict_upsert(r, c, keys, d, match, identity && identity.where)
+            end
+          end)
 
         true ->
-          do_upsert(r, c, keys, d, match)
+          do_upsert(r, c, keys, d, match, collation)
       end
     end)
   end
@@ -525,7 +543,7 @@ defmodule AshMongoDB.DataLayer do
     end)
   end
 
-  defp do_upsert(r, c, keys, d, match) do
+  defp do_upsert(r, c, keys, d, match, collation) do
     update = upsert_update(r, c, keys, d)
 
     with {:ok, res} <-
@@ -534,7 +552,7 @@ defmodule AshMongoDB.DataLayer do
              source(r),
              match,
              update,
-             [upsert: true, return_document: :before] ++ opts(r, c)
+             [upsert: true, return_document: :before, collation: collation] ++ opts(r, c)
            ) do
       # This path only emits literal $set and $setOnInsert assignments. The
       # atomic pre-image gives us both the outcome and the resulting document
@@ -598,7 +616,7 @@ defmodule AshMongoDB.DataLayer do
 
     simple =
       !Integrity.enabled?(r, :upsert) && !Info.temporal?(r) && keys != [] &&
-        !(identity && identity.where) &&
+        is_nil(AshMongoDB.Schema.collation(r, identity)) && !(identity && identity.where) &&
         Enum.all?(cs, fn c ->
           is_nil(c.filter) and c.atomics == [] and c.create_atomics == [] and
             Enum.all?(keys, fn key ->
