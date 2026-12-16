@@ -64,6 +64,7 @@ defmodule AshMongoDB.DataLayer do
       resource: r,
       domain: domain,
       lock: nil,
+      lock_context: nil,
       combinations: [],
       aggregate_branches: nil,
       filter: nil,
@@ -106,7 +107,8 @@ defmodule AshMongoDB.DataLayer do
       {:ok,
        %{
          q
-         | aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),
+         | lock_context: get_in(ctx, [:data_layer, :mongo_lock]),
+           aggregate_branches: get_in(ctx, [:data_layer, :mongo_aggregate_branches]),
            timeout: get_in(ctx, [:data_layer, :timeout]) || (ctx[:action] && ctx.action.timeout)
        }}
 
@@ -172,6 +174,18 @@ defmodule AshMongoDB.DataLayer do
 
   defp lock_rows(%{lock: nil}, _), do: :ok
 
+  # Ash asks for an extra row per parent to populate more?. Only acquire
+  # write conflicts on the rows actually included in the current page.
+  defp lock_rows(%{lock_context: {:read, n}, limit: limit} = q, docs)
+       when is_integer(n) and limit == n + 1 do
+    visible =
+      docs
+      |> Enum.group_by(& &1["__ash_source"])
+      |> Enum.flat_map(fn {_, rows} -> Enum.take(rows, n) end)
+
+    lock_rows(%{q | lock_context: nil}, visible)
+  end
+
   # Both writes run in the same transaction. MongoDB holds the document write
   # conflicts until commit even after the temporary field has been removed.
   defp lock_rows(%{resource: r} = q, docs) do
@@ -204,6 +218,10 @@ defmodule AshMongoDB.DataLayer do
         end
       end
     end)
+  end
+
+  def run_aggregate_query(%{lock_context: :requested}, _, _) do
+    {:error, ArgumentError.exception("standalone aggregate queries cannot lock documents")}
   end
 
   def run_aggregate_query(q, aggs, r) do

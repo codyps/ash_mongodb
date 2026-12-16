@@ -70,6 +70,36 @@ defmodule LockTest do
              end)
   end
 
+  test "standalone aggregates cannot silently ignore a lock" do
+    assert {:error, error} = Ash.count(locked(1))
+    assert Exception.message(error) =~ "aggregate"
+  end
+
+  test "page lookahead stays available to concurrent writers" do
+    for {action, opts} <- [paged: [offset: 0, limit: 1, count: true], cursor: [limit: 1]],
+        prepared? <- [false, true] do
+      assert {:ok, :done} =
+               Ash.transaction(Author, fn ->
+                 base = if prepared?, do: Ash.Query.for_read(Author, action), else: Author
+                 query = base |> Ash.Query.sort(:score) |> Ash.Query.lock(:for_update)
+
+                 assert %{results: [%{score: 1}], more?: true} =
+                          Ash.read!(query, action: action, page: opts)
+
+                 assert {:ok, %{score: 2}} =
+                          Task.async(fn ->
+                            Ash.transaction(Author, fn ->
+                              [row] = Ash.read!(locked(2))
+                              Ash.update!(row, %{name: "other"})
+                            end)
+                          end)
+                          |> Task.await()
+
+                 :done
+               end)
+    end
+  end
+
   test "rollback releases locks and undoes subsequent updates" do
     assert :done =
              Sandbox.rollback(Author, fn ->

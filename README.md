@@ -98,7 +98,7 @@ end)
 
 Use `:for_update` on record reads inside a process-local Ash transaction. The adapter requests write access for each selected document by setting and removing a temporary `__ash_lock_` field in the same transaction. This costs two writes per document, can produce change stream events and requires collection validators to allow the field. Competing transactions can fail with a write conflict. Retry the entire transaction only when its side effects are safe to repeat.
 
-Ordinary reads can still see the last committed data. Locks cover returned documents, including limits, and do not prevent new matching inserts. Combined queries, aggregate-only calls, `SKIP LOCKED` and SQL lock strings are unsupported for locking.
+Ordinary reads can still see the last committed data. Locks cover returned documents, including limits, and do not prevent new matching inserts. The extra row fetched to detect the next page stays unlocked. Use locks only on record reads. Standalone aggregates reject locks present during action preparation. Ash can discard a lock added after `for_read` on standalone aggregates. Combined queries, aggregate-only calls, `SKIP LOCKED` and SQL lock strings are unsupported for locking.
 
 ### Combined reads and query plans
 
