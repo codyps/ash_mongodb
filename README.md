@@ -505,3 +505,17 @@ refute_collection_scan(query)
 These helpers run execution-statistics explain on the supplied query outside Ash actions. Use trusted queries. Diagnostics include multikey status, covered projections, winning stages and candidate filter fields for investigating scans. Candidates are starting points, not ordered index definitions. `AshMongoDB.Indexes.usage(Resource)` returns per-server counters with start times. `set_hidden(Resource, "zones", true)` changes live planner visibility. Pass false to restore it. Permanent hidden indexes can use `hidden: true` in a custom index specification. Restore experimental changes before checking migration drift.
 
 Set `config :ash_mongodb, slow_query_ms: 100` to receive `[:ash_mongodb, :operation, :slow]` telemetry with native duration, resource and operation. Keep query comments free of personal data.
+
+## Recursive and spatial reads
+
+```elixir
+alias AshMongoDB.Native
+Native.descendants(Folder, :children, from: folder.id, max_depth: 5) |> Ash.read!()
+Native.ancestors(Folder, :parent, from: folder.id) |> Ash.read!()
+Native.within_radius(Place, :point, {-73.98, 40.75}, 500) |> Ash.read!()
+Native.within_box(Place, :point, {-74, 40}, {-73, 41}) |> Ash.read!()
+```
+
+The root is excluded even for cycles. Direct neighbours have `record.calculations.depth == 1`. Maximum depth defaults to ten. Pass equality conditions in `filter: [active: true]` to prune traversal at each hop. Ordinary Ash filters select returned nodes after traversal. Sort explicitly. Traversal requires a direct, unfiltered self relationship on a non-temporal collection with one primary key, no base filter, no authorizers and no attribute tenancy. Use dedicated collections because intermediate nodes bypass read actions.
+
+Use `AshMongoDB.Geometry` for GeoJSON lines, polygons, multi-geometries and collections. The type checks coordinate ranges and ring closure. MongoDB validates spherical topology when indexing. Use top-level Ash predicates `geo_within(point, ^polygon)` and `geo_intersects(shape, ^geometry)` with a 2dsphere index. Box bounds form a GeoJSON polygon with spherical edges. `geo_distance(point, destination)` calculates approximate great-circle metres between two points. `Native.near` accepts both `min_distance` and `max_distance` in metres.

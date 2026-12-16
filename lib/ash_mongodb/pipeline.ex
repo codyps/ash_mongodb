@@ -224,6 +224,15 @@ defmodule AshMongoDB.Pipeline do
     {p, extras} = build(q)
 
     extras =
+      if match?({:graph, _, _, _}, q.search),
+        do: [
+          {"__ash_depth", :calculations,
+           %{name: :depth, load: nil, type: Ash.Type.Integer, constraints: []}}
+          | extras
+        ],
+        else: extras
+
+    extras =
       if match?(%{"$geoNear" => _}, q.search) do
         [
           {"__ash_distance", :calculations,
@@ -454,6 +463,18 @@ defmodule AshMongoDB.Pipeline do
       when t != Ash.Type.CiString and
              (is_binary(v) or is_number(v) or is_boolean(v) or is_struct(v, BSON.ObjectId)) do
     [%{"$match" => %{Document.field(r, name) => %{"$eq" => v}}}]
+  end
+
+  def filter(r, %{
+        __function__?: true,
+        name: op,
+        arguments: [
+          %Ref{relationship_path: [], attribute: %Ash.Resource.Attribute{name: n}},
+          shape
+        ]
+      })
+      when op in [:geo_within, :geo_intersects] do
+    [%{"$match" => %{Document.field(r, n) => AshMongoDB.Geometry.condition(op, shape)}}]
   end
 
   def filter(r, f), do: expression_filter(r, f)
@@ -939,7 +960,8 @@ defmodule AshMongoDB.Pipeline do
 
   def translate_error(result, _), do: result
 
-  @supported AshMongoDB.Embedded.names() ++
+  @supported [:geo_within, :geo_intersects, :geo_distance] ++
+               AshMongoDB.Embedded.names() ++
                Map.keys(@operators) ++
                ~w(like ilike vector_cosine_distance vector_l2_distance trigram_similarity composite_type range_lower range_upper range_contains range_overlaps range_adjacent || && round is_nil contains type required! error now today start_of_day ago from_now date_add datetime_add is_distinct_from is_not_distinct_from get_path string_split rem length at has intersects overlaps count_nils string_trim string_length string_downcase string_upcase string_starts_with string_ends_with string_position string_join)a
   defp fragment_operator([{:raw, "($" <> _} | _] = parts) do
@@ -1098,6 +1120,12 @@ defmodule AshMongoDB.Pipeline do
 
         {:is_nil, [x]} ->
           %{"$eq" => [nullable(x), nil]}
+
+        {:geo_distance, [x, y]} ->
+          AshMongoDB.Geometry.distance(x, y)
+
+        {geo, _} when geo in [:geo_within, :geo_intersects] ->
+          raise ArgumentError, "geometry predicates require top-level attribute filters"
 
         {:contains, [x, y]} ->
           %{

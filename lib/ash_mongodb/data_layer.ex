@@ -49,7 +49,8 @@ defmodule AshMongoDB.DataLayer do
   def functions(_),
     do: [
       Ash.Query.Function.RequiredError
-      | AshMongoDB.Search.functions() ++ AshMongoDB.Embedded.functions()
+      | [AshMongoDB.Geometry.Within, AshMongoDB.Geometry.Intersects, AshMongoDB.Geometry.Distance] ++
+          AshMongoDB.Search.functions() ++ AshMongoDB.Embedded.functions()
     ]
 
   def can?(_, {:lock, :for_update}), do: true

@@ -29,14 +29,42 @@ defmodule AshMongoDB.Native do
       "spherical" => true
     }
 
+    opts = Keyword.validate!(opts, [:min_distance, :max_distance])
+
     geo =
-      case Keyword.validate!(opts, [:max_distance])[:max_distance] do
-        nil -> geo
-        n when is_number(n) and n >= 0 -> Map.put(geo, "maxDistance", n)
-        _ -> raise ArgumentError, "invalid maximum distance"
-      end
+      Enum.reduce([min_distance: "minDistance", max_distance: "maxDistance"], geo, fn {opt, key},
+                                                                                      acc ->
+        case opts[opt] do
+          nil -> acc
+          n when is_number(n) and n >= 0 -> Map.put(acc, key, n)
+          _ -> raise ArgumentError, "invalid distance"
+        end
+      end)
+
+    if opts[:min_distance] && opts[:max_distance] && opts[:min_distance] > opts[:max_distance],
+      do: raise(ArgumentError, "invalid distance range")
 
     stage(q, %{"$geoNear" => geo})
+  end
+
+  @doc "Follow a self has-many from a primary key. Depth starts at one."
+  def descendants(query, relation, opts), do: stage(query, {:graph, relation, :has_many, opts})
+  @doc "Follow a self belongs-to from a primary key."
+  def ancestors(query, relation, opts), do: stage(query, {:graph, relation, :belongs_to, opts})
+
+  def within_radius(query, field, {lng, lat} = point, metres)
+      when is_number(metres) and metres >= 0 do
+    AshMongoDB.Geometry.geometry!(point)
+    stage(query, {:radius, field, [lng, lat], metres})
+  end
+
+  def within_box(query, field, {west, south}, {east, north}) when west < east and south < north do
+    shape = %{
+      type: "Polygon",
+      coordinates: [[[west, south], [east, south], [east, north], [west, north], [west, south]]]
+    }
+
+    stage(query, {:box, field, shape})
   end
 
   @doc "Indexed Atlas text search. Requires a compatible Atlas Search index."
@@ -151,6 +179,29 @@ defmodule AshMongoDB.Native do
 
   def stages(%{combinations: [_ | _]}),
     do: raise(ArgumentError, "search cannot be combined with set operations")
+
+  def stages(%{resource: r, search: {:graph, relation, kind, opts}}),
+    do: AshMongoDB.Graph.build(r, relation, kind, opts)
+
+  def stages(%{resource: r, search: {:radius, field, center, metres}}),
+    do: [
+      %{
+        "$match" => %{
+          Document.field(r, field) => %{
+            "$geoWithin" => %{"$centerSphere" => [center, metres / 6_371_008.8]}
+          }
+        }
+      }
+    ]
+
+  def stages(%{resource: r, search: {:box, field, shape}}),
+    do: [
+      %{
+        "$match" => %{
+          Document.field(r, field) => AshMongoDB.Geometry.condition(:geo_within, shape)
+        }
+      }
+    ]
 
   def stages(%{search: %{"$match" => %{"$text" => %{"$search" => s}}} = stage}) when is_binary(s),
     do: [stage]
