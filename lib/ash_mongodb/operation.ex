@@ -54,7 +54,16 @@ defmodule AshMongoDB.Operation do
 
   defp execute(%{resource: r, operation: op} = metadata, fun) do
     :telemetry.span([:ash_mongodb, :operation], metadata, fn ->
+      started = System.monotonic_time()
       result = translate(fun.(), r)
+      duration = System.monotonic_time() - started
+      threshold = Application.get_env(:ash_mongodb, :slow_query_ms)
+
+      if is_integer(threshold) and threshold >= 0 and
+           duration >= System.convert_time_unit(threshold, :millisecond, :native) do
+        :telemetry.execute([:ash_mongodb, :operation, :slow], %{duration: duration}, metadata)
+      end
+
       status = if match?({:error, _}, result), do: :error, else: :ok
       measures = measurements(op, result)
       {result, measures, Map.put(metadata, :status, status)}

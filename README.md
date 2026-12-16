@@ -490,3 +490,18 @@ Order
 Use `item_field([])` for the element itself or a literal list of keys for a nested path. Predicates run on one element at a time through MongoDB aggregation expressions. `elem_match` and `array_any` are equivalent. `array_every` succeeds for empty arrays. Null arrays behave like empty arrays. Use `array_filter`, `array_remove_where`, `array_map` and `contains_all` to select or transform elements. `missing(details[:key])` distinguishes absent keys from BSON null. `bson_type` returns the MongoDB type name.
 
 For atomic updates, `merge_objects` is a shallow merge with the right side winning. `array_push_bounded(tags, "new", -5)` retains the last five entries. `array_push_sorted(scores, 42, -1, 3)` keeps the three highest scores. Positive slice counts take the first entries. Use `atomic_min`, `atomic_max` or MongoDB 7 integer expressions `bit_and`, `bit_or`, `bit_xor` and `bit_not` for numeric changes. See [integration tests](test/embedded_query_test.exs).
+
+## Query plans and index administration
+
+Set `wildcard_indexes(details_keys: :details)` in the MongoDB section to index keys under a map, or use `:all_fields` for a collection wildcard. Migrate as usual. For covered queries, use `Ash.Query.select/2` and include the stored primary key in the index. The adapter already projects selected attributes and primary keys.
+
+```elixir
+import AshMongoDB.Indexes
+query = AshMongoDB.Native.read_options(query, comment: "inventory-by-zone")
+assert_uses_index(query, "zones")
+refute_collection_scan(query)
+```
+
+These helpers run execution-statistics explain on the supplied query outside Ash actions. Use trusted queries. Diagnostics include multikey status, covered projections, winning stages and candidate filter fields for investigating scans. Candidates are starting points, not ordered index definitions. `AshMongoDB.Indexes.usage(Resource)` returns per-server counters with start times. `set_hidden(Resource, "zones", true)` changes live planner visibility. Pass false to restore it. Permanent hidden indexes can use `hidden: true` in a custom index specification. Restore experimental changes before checking migration drift.
+
+Set `config :ash_mongodb, slow_query_ms: 100` to receive `[:ash_mongodb, :operation, :slow]` telemetry with native duration, resource and operation. Keep query comments free of personal data.

@@ -95,7 +95,7 @@ defmodule AshMongoDB do
 
       cmd =
         [aggregate: DataLayer.source(r), pipeline: stages, cursor: %{}] ++
-          Keyword.take(opts, [:hint])
+          Keyword.take(opts, [:hint, :comment])
 
       Mongo.command(
         Connection.repo(r),
@@ -111,11 +111,28 @@ defmodule AshMongoDB do
       cursor = Enum.find_value(doc["stages"] || [], doc, & &1["$cursor"])
       stats = cursor["executionStats"] || %{}
       plans = [get_in(cursor, ["queryPlanner", "winningPlan"]), stats["executionStages"]]
+      stages = collect(plans, "stage")
+
+      scans =
+        "COLLSCAN" in stages or Enum.any?(collect(doc["stages"], "collectionScans"), &(&1 > 0))
+
+      indexes = Enum.uniq(collect(plans, "indexName") ++ collect(doc["stages"], "indexesUsed"))
+      fields = (q.filter && Ash.Filter.list_refs(q.filter)) || []
+
+      candidates =
+        for %Ash.Query.Ref{attribute: %Ash.Resource.Attribute{name: name}, relationship_path: []} <-
+              fields,
+            uniq: true,
+            do: name
 
       {:ok,
        %{
-         indexes: collect(plans, "indexName") |> Enum.uniq(),
-         collection_scan?: "COLLSCAN" in collect(plans, "stage"),
+         indexes: indexes,
+         collection_scan?: scans,
+         stages: Enum.uniq(stages),
+         multikey?: true in collect(plans, "isMultiKey"),
+         covered?: "PROJECTION_COVERED" in stages and not scans and "FETCH" not in stages,
+         index_candidates: if(scans, do: candidates, else: []),
          returned: stats["nReturned"],
          examined: stats["totalDocsExamined"],
          keys_examined: stats["totalKeysExamined"],
@@ -124,7 +141,16 @@ defmodule AshMongoDB do
     end
   end
 
-  defp collect(map, k) when is_map(map), do: List.wrap(map[k]) ++ collect(Map.values(map), k)
+  defp collect(map, k) when is_map(map),
+    do:
+      List.wrap(map[k]) ++
+        collect(
+          Map.values(
+            Map.drop(map, ["rejectedPlans", "allPlansExecution", "command", "parsedQuery"])
+          ),
+          k
+        )
+
   defp collect(list, k) when is_list(list), do: Enum.flat_map(list, &collect(&1, k))
   defp collect(_, _), do: []
 end

@@ -44,7 +44,7 @@ defmodule AshMongoDB.Connection do
 
   @doc false
   def read_options(opts) do
-    Keyword.validate!(opts, [:hint, :allow_disk_use, :batch_size, :read_preference])
+    Keyword.validate!(opts, [:comment, :hint, :allow_disk_use, :batch_size, :read_preference])
 
     Enum.map(opts, fn
       {:read_preference, mode}
@@ -52,6 +52,9 @@ defmodule AshMongoDB.Connection do
         {:read_preference, %{mode: mode}}
 
       {:batch_size, n} = pair when is_integer(n) and n > 0 ->
+        pair
+
+      {:comment, s} = pair when is_binary(s) and byte_size(s) in 1..512 ->
         pair
 
       {:hint, s} = pair when is_binary(s) and s != "" ->

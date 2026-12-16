@@ -20,6 +20,7 @@ defmodule AshMongoDB.DataLayer do
       on_delete: [type: :keyword_list, default: []],
       previous_values: [type: {:list, :atom}, default: []],
       ttl: [type: :keyword_list, default: []],
+      wildcard_indexes: [type: :keyword_list, default: []],
       indexes: [type: {:list, :keyword_list}, default: []]
     ]
   }

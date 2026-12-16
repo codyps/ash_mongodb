@@ -755,6 +755,7 @@ defmodule Inventory do
     repo(TestRepo)
     collection("inventory")
     ttl(expires: 0)
+    wildcard_indexes(details_keys: :details)
     validate_documents?(true)
     prefer_transaction?(false)
     write_retry_seconds(1)

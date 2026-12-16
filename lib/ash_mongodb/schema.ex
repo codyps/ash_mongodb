@@ -15,6 +15,12 @@ defmodule AshMongoDB.Schema do
 
     custom = Spark.Dsl.Extension.get_opt(resource, [:mongodb], :indexes, [])
 
+    wildcards =
+      for {name, attr} <- Spark.Dsl.Extension.get_opt(resource, [:mongodb], :wildcard_indexes, []) do
+        key = if attr == :all_fields, do: "$**", else: Document.field(resource, attr) <> ".$**"
+        [name: to_string(name), key: [{key, 1}]]
+      end
+
     ttl =
       for {field, seconds} <- Spark.Dsl.Extension.get_opt(resource, [:mongodb], :ttl, []) do
         unless is_integer(seconds) and seconds in 0..2_147_483_647 and
@@ -37,7 +43,8 @@ defmodule AshMongoDB.Schema do
         ]
       end
 
-    indexes = Enum.map(Info.identities(resource), &index(resource, &1)) ++ custom ++ ttl
+    indexes =
+      Enum.map(Info.identities(resource), &index(resource, &1)) ++ custom ++ ttl ++ wildcards
 
     indexes =
       if Info.temporal?(resource) do
