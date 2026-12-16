@@ -51,3 +51,21 @@ In [the tracked run](concurrent.csv), 800 contended increments produced 800 stor
 
 Set `PROPERTIES=32` to generate 32 reproducible combinations of bucket, minimum score, page size, offset and direction with StreamData. Each case compares the filtered count and the ordered IDs and calculated values on all three backends. CI runs this check before timing. Set `DEEP_JOIN=1` to measure a nested two-hop existence test. Start at 1,000 rows, since Ash ETS can materialize large intermediate results.
 Use `DEEP_JOIN=db` for a separate two-hop run on MongoDB and PostgreSQL when the ETS workload is too expensive.
+
+## Relationship and contention results
+
+[The 10,000-row run](9d9ce5c/10000.csv) on `9d9ce5c` used 200 samples, 100 generated comparisons and `DEEP_JOIN=db`. Median latency in milliseconds was
+
+| Operation | MongoDB | AshPostgres | Ash ETS |
+| --- | ---: | ---: | ---: |
+| Get | 0.961 | 0.449 | 12.654 |
+| Page | 1.738 | 0.652 | 12.813 |
+| Two-hop exists | 2.557 | 0.801 | skipped |
+| Upsert | 2.050 | 1.036 | 12.229 |
+| Insert 25 | 3.296 | 1.086 | 0.318 |
+| Atomic update 25 | 4.958 | 1.441 | 28.550 |
+| Atomic destroy 25 | 3.459 | 1.227 | 18.115 |
+
+The [smaller two-hop run](9d9ce5c/deep-e12d9b7.csv) on `e12d9b7` used 1,000 rows and ten samples per cell. Medians were 3.517 ms for MongoDB, 1.600 ms for PostgreSQL and 3,075.258 ms for ETS. Integer throughput rounds the ETS cell to zero. The high cost prompted skipping that cell at 10,000 rows.
+
+With four clients contending on a single record, MongoDB persisted all 800 increments at [319/s with tracking](9d9ce5c/tracked.csv) and [676/s without tracking](9d9ce5c/untracked.csv). PostgreSQL persisted all 800 in each run at 2,039/s and 1,880/s. ETS acknowledged all increments and missed 14 and 7 respectively. Only MongoDB changed configuration between runs.

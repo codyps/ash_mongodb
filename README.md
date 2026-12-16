@@ -462,10 +462,14 @@ Native.window(Item, :running, :sum, :id, field: :amount, partition_by: :group_id
 
 Atlas results expose `record.calculations.search_score`. Vector prefilters use scalar equalities on fields configured as filters in the index. Outer Ash filters still apply. A window runs over filtered, distinct rows before final ordering and pagination. Use `:rank`, `:dense_rank`, `:row_number`, `:sum` or `:avg`. Specify final ordering separately. Select fields in trusted application code and only expose derived values the caller may see.
 
+For reviewed deployment scripts, use `AshMongoDB.SearchIndex.migrate(Place, "titles", :search, before, target)`. Pass `nil` for absence and use the server's string-keyed `latestDefinition` format. The collection lock serializes cooperating migrators. The operation skips matching definitions and rejects unexpected drift. Wait for Atlas to report the new definition and readiness before the next operation. For rollback, use the observed deployed definition as the expected value and the previous definition as the target.
+
 ## Recoverable change feeds
 
 Use `AshMongoDB.Feed.resume!(Item, "billing")` in a trusted backend. After processing each raw notification successfully, call `AshMongoDB.Feed.acknowledge("billing", notification)`. Use one consumer per name and make processing idempotent. Unacknowledged events can replay once a checkpoint exists. Checkpoints live in `__ash_checkpoints` in the same database and remain usable while the oplog retains the token. The initial subscription starts at the current time.
 
 For user-facing changes, use `AshMongoDB.Feed.subscribe!(Item, actor: actor)`. It re-reads through Ash and emits `{:record, record}` or `{:removed, primary_key}`. A removal only references a key already delivered to this subscriber. It contains no old document and may also signal loss of visibility. The stream retains a key per visible record in memory until removal or disconnect. Rebuild state from an authorized read after reconnecting. Never expose raw resume streams to users.
+
+## Bulk command sizes
 
 Bulk creates and per-record updates split ordered command batches at 1,000 inputs or approximately 8 MiB of encoded attributes. A single item may exceed the batching target but must still fit MongoDB limits. The estimate excludes expressions and envelope overhead. Atomic bulk operations preserve a single transaction across commands within a data-layer call. Query-based writes that need the original match set still retain matching IDs or projections. Use bounded Ash action batches when transactions can be independent.

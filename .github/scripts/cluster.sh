@@ -16,11 +16,11 @@ initialize() {
     sleep 1
   done
   shell_at "$port" "if (!rs.initiate($2).ok) quit(1)"
-  timeout 90 docker exec "db-$port" mongosh --quiet --host 127.0.0.1 --port "$port" --eval 'while(!db.hello().isWritablePrimary) sleep(500)'
+  timeout 90 docker exec "db-$port" mongosh --quiet --host 127.0.0.1 --port "$port" --eval 'while(!db.hello().primary) sleep(500)'
 }
 for port in 27101 27102 27103; do start_member "$port" election; done
 initialize 27101 '{_id:"election",members:[27101,27102,27103].map((p,i)=>({_id:i,host:"127.0.0.1:"+p}))}'
-timeout 90 docker exec db-27101 mongosh --quiet --port 27101 --eval 'while(rs.status().members.filter(m=>m.stateStr=="SECONDARY").length!==2) sleep(500)'
+timeout 90 docker exec db-27101 mongosh --quiet --port 27101 --eval 'while(true) { const nodes=rs.status().members; if(nodes.some(m=>m.stateStr=="PRIMARY") && nodes.filter(m=>m.stateStr=="SECONDARY").length===2) break; sleep(500) }'
 MONGODB_URL='mongodb://127.0.0.1:27101,127.0.0.1:27102,127.0.0.1:27103/ash_test?replicaSet=election' mix run integration/election.exs
 docker stop db-27101 db-27102 db-27103
 start_member 27200 cfg --configsvr
