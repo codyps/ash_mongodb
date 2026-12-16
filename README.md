@@ -1,6 +1,6 @@
 # ash_mongodb
 
-An Elixir data layer for Ash 3, backed by `mongodb_driver`. Version 0.2.0 was tested with Elixir 1.18.4, OTP 27, Ash 3.42.1, mongodb_driver 1.6.4 and MongoDB 7.0.14 on a single-node replica set.
+An Elixir data layer for Ash 3, backed by `mongodb_driver`. Version 0.2.1 was tested with Elixir 1.18.4, OTP 27, Ash 3.42.1, mongodb_driver 1.6.4 and MongoDB 7.0.14 on a single-node replica set.
 
 ## Documentation
 
@@ -51,7 +51,7 @@ For an existing test replica set, set `MONGODB_URL` instead. Its default is `mon
 
 ## Use in an application
 
-See the [installation and discovery guide](guides/getting-started.md) and [runnable example](examples/inventory.exs). Add `{:ash_mongodb, "~> 0.2.0"}` to your dependencies. Add a named driver topology to the application supervisor.
+See the [installation and discovery guide](guides/getting-started.md) and [runnable example](examples/inventory.exs). Add `{:ash_mongodb, "~> 0.2.1"}` to your dependencies. Add a named driver topology to the application supervisor.
 
 ```elixir
 {Mongo, name: MyApp.Mongo, url: System.fetch_env!("MONGODB_URL")}
