@@ -91,7 +91,11 @@ defmodule AshMongoDB do
       )
 
     with {:ok, stages} <- pipeline(query) do
-      cmd = [aggregate: DataLayer.source(r), pipeline: stages, cursor: %{}]
+      opts = get_in(query.context, [:data_layer, :mongo_read_options]) || []
+
+      cmd =
+        [aggregate: DataLayer.source(r), pipeline: stages, cursor: %{}] ++
+          Keyword.take(opts, [:hint])
 
       Mongo.command(
         Connection.repo(r),
@@ -100,4 +104,27 @@ defmodule AshMongoDB do
       )
     end
   end
+
+  @doc "Summarize winning plans and execution totals for a trusted query."
+  def diagnostics(q) do
+    with {:ok, doc} <- explain(q, :execution_stats) do
+      cursor = Enum.find_value(doc["stages"] || [], doc, & &1["$cursor"])
+      stats = cursor["executionStats"] || %{}
+      plans = [get_in(cursor, ["queryPlanner", "winningPlan"]), stats["executionStages"]]
+
+      {:ok,
+       %{
+         indexes: collect(plans, "indexName") |> Enum.uniq(),
+         collection_scan?: "COLLSCAN" in collect(plans, "stage"),
+         returned: stats["nReturned"],
+         examined: stats["totalDocsExamined"],
+         keys_examined: stats["totalKeysExamined"],
+         milliseconds: stats["executionTimeMillis"]
+       }}
+    end
+  end
+
+  defp collect(map, k) when is_map(map), do: List.wrap(map[k]) ++ collect(Map.values(map), k)
+  defp collect(list, k) when is_list(list), do: Enum.flat_map(list, &collect(&1, k))
+  defp collect(_, _), do: []
 end

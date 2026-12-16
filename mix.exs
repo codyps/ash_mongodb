@@ -10,7 +10,11 @@ defmodule AshMongoDB.MixProject do
       consolidate_protocols: Mix.env() != :test,
       version: @version,
       source_url: @source_url,
-      docs: [main: "AshMongoDB", source_ref: "v#{@version}"],
+      docs: [
+        main: "AshMongoDB",
+        extras: ["guides/getting-started.md"],
+        source_ref: "v#{@version}"
+      ],
       description: "A MongoDB data layer for Ash Framework",
       package: [
         licenses: ["OSL-3.0"],
@@ -19,6 +23,8 @@ defmodule AshMongoDB.MixProject do
       elixir: "~> 1.18",
       deps: [
         {:ex_doc, "~> 0.38", only: :dev, runtime: false},
+        {:igniter, "~> 0.6", optional: true, runtime: false},
+        {:opentelemetry_api, "~> 1.3", optional: true},
         {:simple_sat, "~> 0.1.1", only: :test},
         {:telemetry, "~> 1.3"},
         {:ash, "~> 3.42.1"},

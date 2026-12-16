@@ -43,7 +43,7 @@ For an existing test replica set, set `MONGODB_URL` instead. Its default is `mon
 
 ## Use in an application
 
-Add `{:ash_mongodb, path: "../ash_mongodb"}` to your dependencies, adjusting the path to the extracted directory. Add a named driver topology to the application supervisor.
+See the [installation and discovery guide](guides/getting-started.md) and [runnable example](examples/inventory.exs). Add `{:ash_mongodb, "~> 0.1.0"}` for the initial release or use a path dependency for unreleased functionality. Add a named driver topology to the application supervisor.
 
 ```elixir
 {Mongo, name: MyApp.Mongo, url: System.fetch_env!("MONGODB_URL")}

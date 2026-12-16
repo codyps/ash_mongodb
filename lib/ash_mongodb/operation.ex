@@ -19,6 +19,37 @@ defmodule AshMongoDB.Operation do
   def run(r, op, fun) do
     metadata = %{resource: r, operation: op}
 
+    if Application.get_env(:ash_mongodb, :opentelemetry, false) do
+      traced(metadata, fun)
+    else
+      execute(metadata, fun)
+    end
+  end
+
+  if Code.ensure_loaded?(OpenTelemetry.Tracer) do
+    require OpenTelemetry.Tracer
+
+    defp traced(metadata, fun) do
+      OpenTelemetry.Tracer.with_span "ash_mongodb.#{metadata.operation}", %{
+        kind: :client,
+        attributes: %{
+          "db.system.name" => "mongodb",
+          "db.collection.name" => AshMongoDB.DataLayer.source(metadata.resource)
+        }
+      } do
+        result = execute(metadata, fun)
+
+        if match?({:error, _}, result),
+          do: OpenTelemetry.Tracer.set_status(:error, "MongoDB operation failed")
+
+        result
+      end
+    end
+  else
+    defp traced(_, _), do: raise(ArgumentError, "install opentelemetry_api to enable tracing")
+  end
+
+  defp execute(%{resource: r, operation: op} = metadata, fun) do
     :telemetry.span([:ash_mongodb, :operation], metadata, fn ->
       result = translate(fun.(), r)
       status = if match?({:error, _}, result), do: :error, else: :ok
