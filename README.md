@@ -347,6 +347,15 @@ Native.vector(Item, :embedding, "similar", vector, 10, 100) |> Ash.read!()
 
 Proximity results include `record.calculations.distance_meters`. Indexed vector search requires a compatible server and an existing vector index. It retrieves candidates before outer Ash filters, which can reduce the result count. It excludes temporal and attribute-tenant resources. These initial stages cannot be combined with one another or set operations.
 
+For authorized streaming reads, use an Ash read action with keyset pagination. For ongoing changes, `watch_records!` looks up each changed record through its primary Ash read action with authorization enabled. Both paths apply row and field policies.
+
+```elixir
+Ash.stream!(Item, actor: actor, authorize?: true, batch_size: 100)
+Native.watch_records!(Item, actor: actor)
+```
+
+The change feed emits current records. Deletes and filtered-out records are omitted. Read errors stop enumeration. Multiple updates can yield the same current version. The feed requires a non-temporal, dedicated collection, inherits the raw cursor tenancy restrictions below and omits raw event metadata. A change to a hidden field can still trigger a fresh read of a visible record. Use the result as a record refresh signal.
+
 **Trusted backend use only.** `Native.raw_stream!(query, batch_size: 250)` lazily decodes one driver batch at a time and accepts a hint and allow_disk_use. `Native.watch!(Place, resume_after: token)` opens a change stream of `Ash.Notifier.Notification` values with operation, document key and resume token in metadata. Consume the cursor in the opening process. Save tokens after processing. Update lookup can return a later version, deletes have no data and locks can generate events. These are physical changes, including writes outside Ash. Dispatch to your chosen notifier explicitly to avoid double delivery. Both cursor APIs bypass Ash actions, loads and field policies. They reject attribute tenancy and resource base filters. Use context tenant selection for dedicated databases.
 
 ## Transactional relationship checks

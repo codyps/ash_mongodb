@@ -122,6 +122,41 @@ defmodule AshMongoDB.Native do
     end)
   end
 
+  @doc """
+  Stream the current Ash-authorized record for each insert, replace or update.
+  The primary read action runs with authorization enabled. Deletes and records
+  hidden by a read filter are omitted. No raw event metadata is returned.
+  """
+  def watch_records!(r, opts) do
+    opts =
+      Keyword.validate!(opts, [:actor, :tenant, :domain, :batch_size, :max_time, :resume_after])
+
+    actor = Keyword.fetch!(opts, :actor)
+    if Info.temporal?(r), do: raise(ArgumentError, "change feed requires a non-temporal resource")
+
+    read =
+      [actor: actor, authorize?: true, not_found_error?: false] ++
+        Keyword.take(opts, [:tenant, :domain])
+
+    r
+    |> watch!(Keyword.drop(opts, [:actor, :domain]))
+    |> Stream.flat_map(fn
+      %{data: nil} ->
+        []
+
+      %{data: row, metadata: %{operation: op}} when op in ["insert", "replace", "update"] ->
+        id = Map.take(row, Info.primary_key(r))
+
+        case Ash.get!(r, id, read) do
+          nil -> []
+          record -> [record]
+        end
+
+      _ ->
+        []
+    end)
+  end
+
   @doc "Open a change cursor. Enumerate in the opening process. No Ash action is replayed."
   def watch!(r, opts \\ []) do
     raw_scope!(r)

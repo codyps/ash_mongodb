@@ -413,10 +413,19 @@ defmodule AuditItem do
 
   actions do
     default_accept(:*)
-    defaults([:create, :read, :update, :destroy])
+    defaults([:create, :update, :destroy])
+
+    read :read do
+      primary?(true)
+      pagination(keyset?: true, required?: false)
+    end
   end
 
   policies do
+    policy action_type(:read) do
+      authorize_if(expr(value >= 0))
+    end
+
     policy always() do
       authorize_if(always())
     end

@@ -68,4 +68,27 @@ defmodule NativeTest do
 
     assert_raise ArgumentError, fn -> Native.watch!(ScopedItem) end
   end
+
+  @tag timeout: 10000
+  test "authorized change records and paginated streams respect row and field policies" do
+    actor = %{id: Ash.UUID.generate()}
+    feed = Native.watch_records!(AuditItem, actor: actor)
+
+    for value <- [-1, 1, 2] do
+      Ash.create!(AuditItem, %{value: value, guarded: "hidden"}, authorize?: false)
+    end
+
+    assert [%{value: 1, guarded: %Ash.ForbiddenField{}}, %{value: 2}] = Enum.take(feed, 2)
+
+    stream =
+      AuditItem
+      |> Ash.Query.sort(:value)
+      |> Ash.stream!(actor: actor, authorize?: true, batch_size: 1)
+
+    assert [%{value: 1, guarded: %Ash.ForbiddenField{}}, %{value: 2}] = Enum.to_list(stream)
+
+    assert_raise ArgumentError, fn ->
+      Native.watch_records!(AuditItem, actor: actor, authorize?: false)
+    end
+  end
 end
