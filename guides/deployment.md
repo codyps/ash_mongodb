@@ -137,3 +137,55 @@ declared key prefixes, including reverse scans, without contacting MongoDB.
 It does not create indexes or estimate selectivity. Review the
 [MongoDB index ordering guidance](https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/)
 and compare `AshMongoDB.diagnostics/1` before and after a migration.
+
+## Enforce composite references
+
+For a region identified by a unique, non-null `[:code, :zone]` identity,
+use a normal belongs-to relationship for the first pair. Use the following
+on the child resource.
+
+```elixir
+mongodb do
+  repo MyApp.Mongo
+  collection "branches"
+  references [:region]
+  reference_fields region: [area: :zone]
+end
+
+relationships do
+  belongs_to :region, MyApp.Region do
+    source_attribute :region_code
+    destination_attribute :code
+    attribute_type :string
+    filter expr(zone == parent(area))
+  end
+end
+```
+
+On the parent, declare the reciprocal relationship and actions.
+
+```elixir
+mongodb do
+  repo MyApp.Mongo
+  collection "regions"
+  on_delete branches: :nilify
+  on_update branches: :cascade
+end
+
+relationships do
+  has_many :branches, MyApp.Branch do
+    source_attribute :code
+    destination_attribute :region_code
+    filter expr(area == parent(zone))
+  end
+end
+```
+
+Provision the parent's unique index first. Use the matching filters on both
+relationships for reads. Integrity checks use the declared attribute pairs
+and ignore relationship filters. All-null references are optional. Partially
+populated references are invalid. Updates to referenced identities default to
+`:restrict`. Choose `:cascade` to propagate the changed tuple or `:nilify`
+to clear every component. Primary keys remain immutable. Overlapping cascading
+updates require explicit reassignment. These direct transactional writes bypass
+child Ash actions. Writes outside the adapter bypass relationship enforcement.

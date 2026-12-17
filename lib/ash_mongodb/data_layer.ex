@@ -30,6 +30,8 @@ defmodule AshMongoDB.DataLayer do
   | `write_retry_seconds` | Nonnegative retry budget for adapter writes. Defaults to application configuration or zero. |
   | `references` | List of belongs-to relationships to check during writes. |
   | `reference_messages` | Keyword list of custom messages keyed by relationship name. |
+  | `reference_fields` | Additional child-to-parent attribute pairs for composite references. |
+  | `on_update` | Parent relationship actions for mutable identity changes. Defaults to `:restrict`. |
   | `on_delete` | Map direct relationships to `:restrict`, `:nilify` or `:cascade`. Cascades bypass child actions. |
   | `read_model` | Set `:source`, `:mode` and `:pipeline` for `AshMongoDB.ReadModel`. |
   | `document_upgrades` | Append one list of update stages per format version. See `AshMongoDB.Versioning`. |
@@ -61,6 +63,8 @@ defmodule AshMongoDB.DataLayer do
       write_retry_seconds: [type: :non_neg_integer],
       reference_messages: [type: :keyword_list, default: []],
       read_model: [type: :keyword_list],
+      reference_fields: [type: :keyword_list, default: []],
+      on_update: [type: :keyword_list, default: []],
       references: [type: {:list, :atom}, default: []],
       on_delete: [type: :keyword_list, default: []],
       previous_values: [type: {:list, :atom}, default: []],
@@ -1140,7 +1144,11 @@ defmodule AshMongoDB.DataLayer do
 
           true ->
             if Integrity.enabled?(r, kind),
-              do: Enum.each(rows, &Integrity.check(r, c, Map.merge(&1["before"], &1["fields"])))
+              do:
+                Enum.each(
+                  rows,
+                  &Integrity.update(r, c, &1["before"], Map.merge(&1["before"], &1["fields"]))
+                )
 
             write_values(r, c, kind, rows, return?)
         end

@@ -4,6 +4,8 @@ defmodule TestDomain do
   resources do
     resource(Author)
     resource(IntervalItem)
+    resource(Region)
+    resource(Branch)
     resource(AuthorView)
     resource(Asset)
     resource(AuthorSummary)
@@ -963,6 +965,71 @@ defmodule IntervalItem do
     uuid_primary_key(:id)
     attribute(:low, :integer, public?: true, allow_nil?: false)
     attribute(:high, :integer, public?: true, allow_nil?: false, source: :upper)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
+  end
+end
+
+defmodule Region do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("regions")
+    on_delete(branches: :nilify)
+    on_update(branches: :cascade)
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:code, :string, public?: true, allow_nil?: false)
+    attribute(:zone, :integer, public?: true, allow_nil?: false)
+  end
+
+  identities do
+    identity(:code_zone, [:code, :zone])
+  end
+
+  relationships do
+    has_many :branches, Branch do
+      source_attribute(:code)
+      destination_attribute(:region_code)
+      filter(expr(area == parent(zone)))
+    end
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
+  end
+end
+
+defmodule Branch do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("branches")
+    references([:region])
+    reference_fields(region: [area: :zone])
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:area, :integer, public?: true, source: :district)
+  end
+
+  relationships do
+    belongs_to :region, Region do
+      source_attribute(:region_code)
+      filter(expr(zone == parent(area)))
+      destination_attribute(:code)
+      attribute_type(:string)
+      public?(true)
+    end
   end
 
   actions do

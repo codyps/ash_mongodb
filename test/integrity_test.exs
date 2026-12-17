@@ -72,4 +72,23 @@ defmodule IntegrityTest do
     Ash.destroy!(root)
     assert Ash.count!(Folder) == 0
   end
+
+  test "composite identity selects exactly one parent on cascade and nilifies the whole reference" do
+    :ok = AshMongoDB.Schema.ensure_indexes(Region)
+    region = Ash.create!(Region, %{code: "A", zone: 1})
+    Ash.create!(Region, %{code: "A", zone: 2})
+    assert {:error, _} = Ash.create(Branch, %{region_code: "A", area: 3})
+    assert {:error, _} = Ash.create(Branch, %{region_code: "A"})
+    one = Ash.create!(Branch, %{region_code: "A", area: 1})
+    two = Ash.create!(Branch, %{region_code: "A", area: 2})
+    assert Ash.load!(one, :region).region.id == region.id
+    assert [%{id: id}] = Ash.load!(region, :branches).branches
+    assert id == one.id
+    updated = Ash.update!(region, %{zone: 4, code: "B"})
+    assert %{region_code: "B", area: 4} = Ash.get!(Branch, one.id)
+    assert %{region_code: "A", area: 2} = Ash.get!(Branch, two.id)
+    Ash.destroy!(updated)
+    assert %{region_code: nil, area: nil} = Ash.get!(Branch, one.id)
+    assert Ash.get!(Branch, two.id).area == 2
+  end
 end
