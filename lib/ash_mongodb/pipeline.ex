@@ -6,7 +6,32 @@ defmodule AshMongoDB.Pipeline do
 
   def build(q), do: AshMongoDB.Temporal.with_instant(q.as_of, fn -> build_at(q) end)
 
-  defp build_at(q) do
+  # Only a plain row count or existence check can discard the selected
+  # representative of a distinct group. Keep the input filter and page bounds.
+  def aggregate_input(q, [%{kind: kind, field: nil, uniq?: false, query: inner}])
+      when kind in [:count, :exists] and q.window in [nil, []] and q.sample == nil and
+             q.aggregates == [] and q.calculations == [] do
+    order = (q.sort || []) ++ (q.distinct_sort || [])
+
+    if unfiltered?(inner) and Enum.all?(order, fn {field, _} -> is_atom(field) end) do
+      AshMongoDB.Temporal.with_instant(q.as_of, fn ->
+        build_at(%{q | sort: []}, :cardinality)
+      end)
+    else
+      build(q)
+    end
+  end
+
+  def aggregate_input(q, _), do: build(q)
+
+  defp unfiltered?(nil), do: true
+
+  defp unfiltered?(%{filter: filter, sort: order}) do
+    order in [nil, []] and
+      (filter in [nil, true] or match?(%Ash.Filter{expression: true}, filter))
+  end
+
+  defp build_at(q, mode \\ :records) do
     r = q.resource
 
     window = AshMongoDB.Window.stages(q.window || [])
@@ -16,7 +41,7 @@ defmodule AshMongoDB.Pipeline do
       AshMongoDB.Native.stages(q) ++
         combinations(q) ++
         AshMongoDB.Temporal.scope(r, q.as_of) ++
-        filter(r, q.filter) ++ distinct(q) ++ sample ++ window ++ sort(r, q.sort) ++ page(q)
+        filter(r, q.filter) ++ distinct(q, mode) ++ sample ++ window ++ sort(r, q.sort) ++ page(q)
 
     entries =
       aggregate_entries(r, q.aggregates) ++
@@ -344,9 +369,9 @@ defmodule AshMongoDB.Pipeline do
     {r, p, extras}
   end
 
-  defp distinct(%{distinct: d}) when d in [nil, []], do: []
+  defp distinct(%{distinct: d}, _) when d in [nil, []], do: []
 
-  defp distinct(q) do
+  defp distinct(q, mode) do
     order = if q.distinct_sort in [nil, []], do: q.sort, else: q.distinct_sort
 
     {keys, steps} =
@@ -361,12 +386,16 @@ defmodule AshMongoDB.Pipeline do
         {nullable(v), p ++ st}
       end)
 
-    steps ++
-      sort(q.resource, order) ++
-      [
-        %{"$group" => %{"_id" => keys, "row" => %{"$first" => "$$ROOT"}}},
-        %{"$replaceWith" => "$row"}
-      ]
+    if mode == :cardinality do
+      steps ++ [%{"$group" => %{"_id" => keys}}]
+    else
+      steps ++
+        sort(q.resource, order) ++
+        [
+          %{"$group" => %{"_id" => keys, "row" => %{"$first" => "$$ROOT"}}},
+          %{"$replaceWith" => "$row"}
+        ]
+    end
   end
 
   defp fresh, do: "__ash_" <> Integer.to_string(System.unique_integer([:positive]))
@@ -1452,6 +1481,26 @@ defmodule AshMongoDB.Pipeline do
       :exists -> false
       :list -> []
       _ -> a.default_value
+    end
+  end
+
+  # A common prefix includes each aggregate's filter, sort, null handling
+  # and distinct stages. Only merge terminal single-row groups on identical inputs.
+  def groups(r, indexed) do
+    facets = Map.new(indexed, fn {a, key} -> {key, group(r, a)} end)
+
+    parts =
+      for {key, stages} <- facets,
+          {%{"$group" => %{"_id" => nil, "value" => op}}, prefix} <- [List.pop_at(stages, -1)],
+          do: {prefix, {key, op}}
+
+    case Enum.uniq(Enum.map(parts, &elem(&1, 0))) do
+      [prefix] when length(parts) == length(indexed) ->
+        accumulators = Map.new(parts, &elem(&1, 1))
+        {:group, prefix ++ [%{"$group" => Map.put(accumulators, "_id", nil)}]}
+
+      _ ->
+        {:facet, [%{"$facet" => facets}]}
     end
   end
 

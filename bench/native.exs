@@ -95,6 +95,18 @@ defmodule NativeBench do
 
           []
 
+        System.get_env("STATS") == "1" ->
+          sorted = Ash.Query.sort(Row, score: :desc)
+          distinct = Ash.Query.distinct(sorted, :bucket)
+          metrics = for kind <- [:sum, :min, :max, :avg], do: {kind, kind, field: :score}
+          expected = %{sum: total, min: 1, max: rows, avg: (rows + 1) / 2}
+
+          [
+            {:sorted_count, fn -> Ash.count!(sorted) end, rows},
+            {:distinct_count, fn -> Ash.count!(distinct) end, 10},
+            {:summary, fn -> Ash.aggregate!(Row, metrics) end, expected}
+          ]
+
         System.get_env("AGGREGATES") == "1" ->
           bucket = Ash.Query.filter(Row, bucket == 3)
           first = {:lowest, :first, field: :score, query: [sort: [id: :asc]]}

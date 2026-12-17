@@ -62,6 +62,47 @@ relationship lookup, the full disjunction keeps its expression semantics.
 Nullable sort fields can require an extra sort stage for null placement.
 Other stages such as a lookup before sorting can also change the query plan.
 
+## Count distinct records and calculate summary statistics
+
+For a dashboard, reuse the same filtered query for a count and several
+statistics. Here `Post` has an `author_id` and an integer `likes` field.
+
+```elixir
+require Ash.Query
+
+posts =
+  Post
+  |> Ash.Query.filter(likes >= 10)
+  |> Ash.Query.sort(likes: :desc)
+
+authors =
+  posts
+  |> Ash.Query.distinct(:author_id)
+  |> Ash.count!(actor: actor)
+
+stats =
+  Ash.aggregate!(
+    Ash.Query.unset(posts, :sort),
+    [
+      {:total, :sum, field: :likes},
+      {:lowest, :min, field: :likes},
+      {:highest, :max, field: :likes},
+      {:average, :avg, field: :likes}
+    ],
+    actor: actor
+  )
+```
+
+Plain row counts and existence checks can skip an attribute sort and group
+only on distinct keys. Filters, offsets and limits still apply. Aggregates
+that inspect the selected record retain the ordering that chooses it.
+
+When the statistics have identical input stages, MongoDB can compute them
+in one [`$group`](https://www.mongodb.com/docs/manual/reference/operator/aggregation/group/).
+Different filters, null handling or final transformations can require
+separate [`$facet`](https://www.mongodb.com/docs/manual/reference/operator/aggregation/facet/)
+branches. Each metric keeps its own default for an empty input.
+
 ## Write a batch
 
 These examples assume `Item` has a writable `:sku`, an integer `:stock`,

@@ -255,3 +255,29 @@ with alternating run order are shown below. Latencies are microseconds.
 | Before | Optimized | 11 | 11 | 768 | 886.5 |
 
 Results depend on cursor position, index order and data distribution.
+
+## Sorted counts and aggregate summaries
+
+From the library root with a disposable replica set, run the same script on
+both revisions. Export `MONGODB_URL` first to override the default server.
+
+```sh
+ERL_FLAGS="+S 4" MIX_ENV=test STATS=1 ROWS=10000 WIDTH=2 SAMPLES=50 mix run bench/native.exs
+```
+
+These are standalone Ash aggregate requests. The first counts a query sorted
+by descending score. The second adds distinct selection on ten buckets.
+The third requests sum, minimum, maximum and average of score together.
+The benchmark verifies every result and excludes five warmups per workload.
+
+Medians of the individual percentiles across [four pairs of runs](stats-runs.csv)
+on MongoDB 7.0.14 are shown in microseconds. Run order alternated within pairs.
+
+| Workload | 8028cd0 p50 | Optimized p50 | 8028cd0 p95 | Optimized p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Count a sorted query | 7,606.5 | 1,302 | 8,632.5 | 1,862 |
+| Count distinct buckets | 7,980.5 | 3,835.5 | 8,916 | 4,656.5 |
+| Four statistics together | 13,723.5 | 4,885 | 14,483.5 | 5,632.5 |
+
+Ash already strips the sort for ordinary page totals. The sorted count
+measurement applies when the caller passes a sorted query to `Ash.count!`.

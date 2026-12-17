@@ -426,7 +426,7 @@ defmodule AshMongoDB.DataLayer do
   def run_aggregate_query(q, aggs, r) do
     Operation.run(r, :aggregate, fn ->
       with {:ok, query} <- aggregate_query(q) do
-        {p, _} = Pipeline.build(query)
+        {p, _} = Pipeline.aggregate_input(query, aggs)
         Temporal.with_instant(query.as_of, fn -> aggregate_results(r, query, p, aggs) end)
       end
     end)
@@ -498,18 +498,21 @@ defmodule AshMongoDB.DataLayer do
   defp aggregate_results(src, q, p, aggs) do
     r = q.resource
     indexed = Enum.with_index(aggs, fn a, i -> {a, "a#{i}"} end)
-    facets = Map.new(indexed, fn {a, k} -> {k, Pipeline.group(r, a)} end)
+    {mode, stages} = Pipeline.groups(r, indexed)
 
-    with {:ok, [doc]} <- fetch(src, p ++ [%{"$facet" => facets}], q) do
+    with {:ok, docs} <- fetch(src, p ++ stages, q) do
+      doc = List.first(docs) || %{}
+
       {:ok,
        Map.new(indexed, fn {a, k} ->
-         v =
-           case doc[k] do
-             [%{"value" => v}] when not is_nil(v) -> v
+         value =
+           case {mode, doc[k]} do
+             {:group, value} when not is_nil(value) -> value
+             {:facet, [%{"value" => value}]} when not is_nil(value) -> value
              _ -> Pipeline.default(a)
            end
 
-         {a.name, Document.cast(a, v)}
+         {a.name, Document.cast(a, value)}
        end)}
     end
   end
