@@ -1,0 +1,17 @@
+run,version,operation,rows,array_width,samples,p50_us,p95_us
+1,b97dc21,update25,1000,32,300,4157,6294
+1,b97dc21,graph_depth_4,1000,32,300,1031,1590
+2,optimized,update25,1000,32,300,3976,5763
+2,optimized,graph_depth_4,1000,32,300,926,1553
+3,optimized,update25,1000,32,300,3326,5031
+3,optimized,graph_depth_4,1000,32,300,800,1161
+4,b97dc21,update25,1000,32,300,3978,4958
+4,b97dc21,graph_depth_4,1000,32,300,927,1105
+5,b97dc21,update25,1000,32,300,3987,4783
+5,b97dc21,graph_depth_4,1000,32,300,1061,1717
+6,optimized,update25,1000,32,300,3119,4564
+6,optimized,graph_depth_4,1000,32,300,949,1246
+7,optimized,update25,1000,32,300,3036,4254
+7,optimized,graph_depth_4,1000,32,300,811,1140
+8,b97dc21,update25,1000,32,300,3998,5022
+8,b97dc21,graph_depth_4,1000,32,300,889,990

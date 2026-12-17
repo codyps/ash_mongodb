@@ -39,6 +39,10 @@ defmodule NativeBench.Row do
 
   actions do
     defaults([:read])
+
+    update :bump do
+      change(atomic_update(:score, expr(score + 1)))
+    end
   end
 end
 
@@ -50,6 +54,7 @@ defmodule NativeBench do
 
   def run(rows, n, width) when rows >= 31 and rows <= 10000 and n > 0 and width >= 2 do
     IO.puts("operation,rows,array_width,samples,p50_us,p95_us")
+    config = {rows, n, width}
 
     q =
       Row
@@ -78,42 +83,76 @@ defmodule NativeBench do
     ]
 
     checks =
-      if System.get_env("AGGREGATES") == "1" do
-        bucket = Ash.Query.filter(Row, bucket == 3)
-        first = {:lowest, :first, field: :score, query: [sort: [id: :asc]]}
+      cond do
+        System.get_env("BULK_GRAPH") == "1" ->
+          if rows < 35, do: raise(ArgumentError, "BULK_GRAPH requires at least 35 rows")
+          measure_bulk(config)
+          expected = for id <- 2..31, do: {id, floor(:math.log2(id))}
 
-        [
-          {:count, fn -> Ash.count!(bucket) end, div(rows + 7, 10)},
-          {:exists, fn -> Ash.exists?(bucket) end, true},
-          {:first, fn -> Ash.aggregate!(bucket, first).lowest end, 3}
-        ]
-      else
-        checks
+          measure(config, :graph_depth_4, fn -> Ash.read!(graph) end, fn nodes, _ ->
+            ^expected = Enum.sort(Enum.map(nodes, &{&1.id, &1.calculations.depth}))
+          end)
+
+          []
+
+        System.get_env("AGGREGATES") == "1" ->
+          bucket = Ash.Query.filter(Row, bucket == 3)
+          first = {:lowest, :first, field: :score, query: [sort: [id: :asc]]}
+
+          [
+            {:count, fn -> Ash.count!(bucket) end, div(rows + 7, 10)},
+            {:exists, fn -> Ash.exists?(bucket) end, true},
+            {:first, fn -> Ash.aggregate!(bucket, first).lowest end, 3}
+          ]
+
+        true ->
+          checks
       end
 
     for {name, fun, expected} <- checks do
-      times =
-        for i <- 1..(n + 5), reduce: [] do
-          acc ->
-            {us, ^expected} = :timer.tc(fun)
-            if i > 5, do: [us | acc], else: acc
-        end
-        |> Enum.sort()
-
-      IO.puts(
-        Enum.join(
-          [
-            name,
-            rows,
-            width,
-            n,
-            Enum.at(times, ceil(n * 0.5) - 1),
-            Enum.at(times, ceil(n * 0.95) - 1)
-          ],
-          ","
-        )
-      )
+      measure(config, name, fun, fn result, _ -> ^expected = result end)
     end
+  end
+
+  defp measure({rows, n, width}, name, fun, check) do
+    times =
+      for i <- 1..(n + 5), reduce: [] do
+        acc ->
+          {us, result} = :timer.tc(fun)
+          check.(result, i)
+          if i > 5, do: [us | acc], else: acc
+      end
+      |> Enum.sort()
+
+    IO.puts(
+      Enum.join(
+        [
+          name,
+          rows,
+          width,
+          n,
+          Enum.at(times, ceil(n * 0.5) - 1),
+          Enum.at(times, ceil(n * 0.95) - 1)
+        ],
+        ","
+      )
+    )
+  end
+
+  defp measure_bulk(config) do
+    query = Ash.Query.filter(Row, id > 10 and id <= 35)
+    opts = [strategy: :atomic, return_records?: true, return_errors?: true]
+
+    measure(config, :update25, fn -> Ash.bulk_update!(query, :bump, %{}, opts) end, fn %{
+                                                                                         status:
+                                                                                           :success,
+                                                                                         records:
+                                                                                           records
+                                                                                       },
+                                                                                       i ->
+      expected = Enum.map(11..35, &{&1, &1 + i, :updated})
+      ^expected = Enum.sort(Enum.map(records, &{&1.id, &1.score, AshMongoDB.outcome(&1)}))
+    end)
   end
 
   defp sum(rows), do: Enum.sum(Enum.map(rows, & &1.total))

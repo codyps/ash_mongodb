@@ -60,6 +60,7 @@ jobs:
           MONGODB_URL="mongodb://127.0.0.1:27019/shop?replicaSet=rs0" mix run --no-start .github/scripts/guide.exs
           SAMPLES=3 ROWS=100 WIDTH=8 mix run bench/native.exs
           AGGREGATES=1 SAMPLES=3 ROWS=100 WIDTH=2 mix run bench/native.exs
+          BULK_GRAPH=1 SAMPLES=3 ROWS=100 WIDTH=32 mix run bench/native.exs
           MONGODB_URL="mongodb://127.0.0.1:27019/ash_bench?replicaSet=rs0" SAMPLES=3 ROWS=100 mix run bench/fanout.exs
           python3 -m unittest discover -s bench -p 'test_*.py'
       - name: Verify benchmark results on all adapters

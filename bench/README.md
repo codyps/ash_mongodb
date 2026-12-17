@@ -185,3 +185,46 @@ graph traversal p95 (+25%). Postgres count p50 also rose 34%, so these runs
 cannot isolate the cause. One-hop exists and update-25 p95 rose 15% and 12%.
 Upsert p95 rose 3.5% despite the lower median. Reproduce the full comparison
 with `python3 bench/compare.py bench/0.2.1 bench/dd6f27b`.
+
+## Returning bulk updates and graph traversal
+
+Run this script on both revisions from the library root with a disposable
+replica set. Use at least 35 rows.
+
+```sh
+ERL_FLAGS="+S 4" MIX_ENV=test BULK_GRAPH=1 ROWS=1000 WIDTH=32 SAMPLES=300 mix run bench/native.exs
+```
+
+The update increments 25 scores in one atomic action with tracking and
+returned records. Each row also contains 32 embedded items. The traversal
+selects IDs from four levels of a binary tree. After every sample the script
+checks all 25 IDs, scores and outcomes or all 30 node IDs and one-based depths.
+Five warmups per operation are excluded.
+
+These are medians of each percentile in microseconds from [four alternating
+pairs](bulk-graph-runs.csv) on MongoDB 7.0.14. The optimized revision is
+`6c11410`. Use the new script on both revisions.
+
+| Operation | b97dc21 p50 | Optimized p50 | b97dc21 p95 | Optimized p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Update 25 with returned records | 3,992.5 | 3,222.5 | 4,990 | 4,797.5 |
+| Four-level graph traversal | 979 | 868.5 | 1,347.5 | 1,203.5 |
+
+The update can reuse the transaction's original documents instead of
+reading the entire batch again. Graph reads that immediately select fields
+after traversal project directly from each unwound node. Queries with
+further pipeline stages keep the full intermediate documents.
+
+The [original three-adapter update25 workload](update25-runs.csv) uses
+smaller records with three scalar attributes. Four pairs of 100 samples
+each on 1,000 rows gave the following results in microseconds.
+
+| Adapter | b97dc21 p50 | 6c11410 p50 | b97dc21 p95 | 6c11410 p95 |
+| --- | ---: | ---: | ---: | ---: |
+| MongoDB | 3,430.5 | 3,485 | 4,571 | 4,575 |
+| AshPostgres | 1,086 | 1,126 | 1,430.5 | 1,501.5 |
+| Ash ETS | 6,876 | 6,965 | 7,890.5 | 9,454 |
+
+MongoDB p50 rose 1.6% and p95 rose 0.1% on these smaller records.
+Run-to-run variation exceeded those differences. These measurements
+do not establish an improvement for the smaller workload.
