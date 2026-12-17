@@ -91,4 +91,29 @@ defmodule IntegrityTest do
     assert %{region_code: nil, area: nil} = Ash.get!(Branch, one.id)
     assert Ash.get!(Branch, two.id).area == 2
   end
+
+  test "audit is bounded, detects external and incomplete references and plans without writing" do
+    db = AshMongoDB.Sandbox.options(TestRepo)
+    Ash.create!(Region, %{code: "x", zone: 3})
+    Ash.create!(Branch, %{region_code: "x", area: 3})
+    Ash.create!(Branch, %{})
+
+    for zone <- [nil, 2, 4] do
+      Mongo.insert_one!(
+        TestRepo,
+        "branches",
+        %{"_id" => Ash.UUID.generate(), "region_code" => "x", "district" => zone},
+        db
+      )
+    end
+
+    assert [%{count: 3, sample_ids: [_], actions: actions}] =
+             AshMongoDB.ReferenceAudit.plan(Branch, limit: 1)
+
+    assert :nilify in actions
+    assert 5 == Ash.count!(Branch)
+
+    assert [%{count: 0, actions: []}] =
+             AshMongoDB.ReferenceAudit.plan(Folder, relationships: [:parent])
+  end
 end
