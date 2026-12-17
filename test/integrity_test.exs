@@ -116,4 +116,52 @@ defmodule IntegrityTest do
     assert [%{count: 0, actions: []}] =
              AshMongoDB.ReferenceAudit.plan(Folder, relationships: [:parent])
   end
+
+  test "a conflicting identity change rolls back its cascaded child writes" do
+    :ok = AshMongoDB.Schema.ensure_indexes(Region)
+    one = Ash.create!(Region, %{code: "a", zone: 1})
+    Ash.create!(Region, %{code: "b", zone: 1})
+    child = Ash.create!(Branch, %{region_code: "a", area: 1})
+    assert {:error, _} = Ash.update(one, %{code: "b"})
+    assert Ash.get!(Branch, child.id).region_code == "a"
+    assert Ash.get!(Region, one.id).code == "a"
+    assert [%{count: 0}] = AshMongoDB.ReferenceAudit.plan(Branch)
+  end
+
+  test "atomic query writes propagate mutable identities" do
+    require Ash.Query
+    :ok = AshMongoDB.Schema.ensure_indexes(Region)
+    Ash.create!(Region, %{code: "a", zone: 2})
+    child = Ash.create!(Branch, %{region_code: "a", area: 2})
+
+    Region
+    |> Ash.Query.filter(code == "a")
+    |> Ash.bulk_update!(:update, %{code: "c"}, strategy: :atomic)
+
+    assert Ash.get!(Branch, child.id).region_code == "c"
+  end
+
+  test "composite primary keys and audits respect attribute tenant isolation" do
+    parent = Ash.create!(AreaKey, %{code: "x", number: 5}, tenant: "first")
+    attrs = %{area_code: "x", area_number: 5}
+    Ash.create!(AreaChild, attrs, tenant: "first")
+    assert {:error, _} = Ash.create(AreaChild, attrs, tenant: "other")
+    assert {:error, _} = Ash.destroy(parent, tenant: "first")
+
+    Mongo.insert_one!(
+      TestRepo,
+      "area_children",
+      %{"_id" => Ash.UUID.generate(), "area_code" => "x", "area_number" => 5, "org" => "other"},
+      AshMongoDB.Sandbox.options(TestRepo)
+    )
+
+    assert [%{count: 0}] = AshMongoDB.ReferenceAudit.plan(AreaChild, tenant: "first")
+
+    assert [%{count: 1, actions: [:restore_parent, :reassign]}] =
+             AshMongoDB.ReferenceAudit.plan(AreaChild, tenant: "other")
+
+    assert_raise ArgumentError, ~r/tenant is required/, fn ->
+      AshMongoDB.ReferenceAudit.plan(AreaChild)
+    end
+  end
 end

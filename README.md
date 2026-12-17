@@ -12,6 +12,13 @@ The guides also cover [queries and writes](guides/queries.md),
 [transactions and tests](guides/transactions.md), [streams and storage](guides/streams.md)
 and [deployment](guides/deployment.md).
 
+## Unreleased features on main
+
+- [Document migrations, backfills, check constraints, reference audits and tenant provisioning](guides/deployment.md)
+- [Polymorphic collections and relationship routing](guides/queries.md#route-a-polymorphic-resource)
+
+These features are available from the repository. The installation instructions below use the latest published release.
+
 ## AshPostgres feature comparison
 
 The comparison uses Ash 3.42.1 and AshPostgres 2.16.0 from the benchmark lockfile. These tests exercise the corresponding MongoDB behavior.
@@ -27,7 +34,7 @@ The comparison uses Ash 3.42.1 and AshPostgres 2.16.0 from the benchmark lockfil
 | Locking and sandboxing | [Transactional write conflicts](test/lock_test.exs), [isolated databases](test/sandbox_test.exs) |
 | Schema changes | [Index snapshots and rollback](test/migrations_test.exs) |
 
-PostgreSQL-specific behavior still differs. MongoDB does not offer SQL shared row locks, `SKIP LOCKED`, SQL bindings, extension indexes or foreign-key constraints. Use Ash's `in` operator for membership and MongoDB expressions for fragments. Index migrations manage indexes. Use explicit data migrations for collection shape changes. The sandbox isolates databases and does not share one transaction across test processes.
+PostgreSQL-specific behavior still differs. MongoDB does not offer SQL shared row locks, `SKIP LOCKED`, SQL bindings, extension indexes or foreign-key constraints. Use Ash's `in` operator for membership and MongoDB expressions for fragments. Index migrations manage indexes and validators. Generate document migrations separately for collection shape changes. The sandbox isolates databases and does not share one transaction across test processes.
 
 ## Run the integration tests
 
@@ -269,7 +276,7 @@ mix ash_mongodb.migrate
 mix ash_mongodb.rollback --resource MyApp.Post
 ```
 
-Commit the generated Elixir snapshots under `priv/ash_mongodb`. Treat them as trusted application code. The check fails on missing additions and the runner rejects changes to applied snapshots. You can limit discovery with `--resource MyApp.Post` or `--domains MyApp.Domain` and override the directory with `--path`. Ash's `ash.codegen`, `ash.setup` and `ash.migrate` also call the adapter. Run status and migration commands separately with `--tenant alpha` for each context tenant. The CLI treats tenant identifiers as strings.
+Commit the generated Elixir snapshots under `priv/ash_mongodb`. Treat them as trusted application code. The check fails on missing additions and the runner rejects changes to applied snapshots. You can limit discovery with `--resource MyApp.Post` or `--domains MyApp.Domain` and override the directory with `--path`. Ash's `ash.codegen`, `ash.setup` and `ash.migrate` also call the adapter. Run status and migration commands with `--tenant alpha` for a single context tenant or `--all-tenants` for registered tenants. The CLI treats tenant identifiers as strings.
 
 Additions are automatic. To replace or remove indexes, run `mix ash_mongodb.generate_migrations change_indexes --allow-drop --dry-run`, review the snapshot against its predecessor, then generate without `--dry-run`. Apply with `mix ash_mongodb.migrate --allow-drop`. Only indexes previously created by this resource's migrations can be dropped. The runner verifies their live definitions before dropping them. Rollback recreates the previous definitions. Schedule a maintenance window for replacements, especially unique indexes. If MongoDB rejects a replacement, the runner attempts to restore the old indexes. Concurrent writes can prevent restoration or make a later rollback fail. Document transformations use explicit data migrations.
 
@@ -372,7 +379,7 @@ The change feed emits current records. Deletes and filtered-out records are omit
 
 On the child resource set `references([:folder])` in the MongoDB block. On the parent set `on_delete(items: :restrict)` , `on_delete(items: :nilify)` or `on_delete(items: :cascade)` for the corresponding direct has-many or has-one relationship. See [the integration tests](test/integrity_test.exs).
 
-References must point to a single primary key on the same topology with matching tenancy. These checks exclude temporal resources and filtered parent relationships. Child writes lock the referenced parent inside their transaction, so conflicting deletes can require a retry. Restrictions run before cascades at each level. Cascades follow nested rules in the same transaction. Cycles and blocked descendants roll back the operation. A cascade physically deletes matching documents without executing Ash child actions, policies or notifications. Use only for exclusively owned records and index the foreign key. For application-level side effects use explicit Ash actions. External writes bypass these checks.
+References can target a primary key or an unconditional, non-null identity on the same topology with matching tenancy. Use fixed, non-temporal collections. Composite keys use matching relationship filters on reads and explicit reference fields on writes. Child writes lock the referenced parent inside their transaction, so conflicting deletes can require a retry. Restrictions run before cascades at each level. Cascades follow nested rules in the same transaction. Cycles and blocked descendants roll back the operation. A cascade physically deletes matching documents without executing Ash child actions, policies or notifications. Use only for exclusively owned records and index the foreign key. For application-level side effects use explicit Ash actions. External writes bypass these checks.
 
 ### Live vector index test
 

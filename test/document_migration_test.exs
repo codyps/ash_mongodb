@@ -107,4 +107,23 @@ defmodule DocumentMigrationTest do
 
     assert %{"old" => 1, "name" => "keep"} = Mongo.find_one(TestRepo, "items", %{}, db)
   end
+
+  test "no writes when a manual change is pending", %{tmp_dir: path} do
+    :ok = AshMongoDB.Sandbox.checkout()
+    {:created, file} = DM.generate(TenantItem, path: path)
+    {snapshot, _} = Code.eval_file(file)
+    File.write!(file, inspect(%{snapshot | fields: Map.drop(snapshot.fields, [:name])}))
+
+    assert {:preview, %{steps: [{:manual, "name", :required}]}} =
+             DM.generate(TenantItem, path: path, dry_run: true)
+
+    DM.generate(TenantItem, path: path)
+
+    assert_raise ArgumentError, ~r/manual migration/, fn ->
+      AshMongoDB.Backfill.run(TenantItem, path: path, tenant: "test")
+    end
+
+    assert {:preview, [_, _]} =
+             AshMongoDB.Backfill.run(TenantItem, path: path, tenant: "test", dry_run: true)
+  end
 end

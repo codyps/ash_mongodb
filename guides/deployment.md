@@ -40,7 +40,7 @@ mix ash_mongodb.migrate
 mix ash_mongodb.rollback --resource MyApp.Post
 ```
 
-Commit the generated Elixir snapshots under `priv/ash_mongodb`. Treat them as trusted application code. The check fails on missing additions and the runner rejects changes to applied snapshots. You can limit discovery with `--resource MyApp.Post` or `--domains MyApp.Domain` and override the directory with `--path`. Ash's `ash.codegen`, `ash.setup` and `ash.migrate` also call the adapter. Run status and migration commands separately with `--tenant alpha` for each context tenant. The CLI treats tenant identifiers as strings.
+Commit the generated Elixir snapshots under `priv/ash_mongodb`. Treat them as trusted application code. The check fails on missing additions and the runner rejects changes to applied snapshots. You can limit discovery with `--resource MyApp.Post` or `--domains MyApp.Domain` and override the directory with `--path`. Ash's `ash.codegen`, `ash.setup` and `ash.migrate` also call the adapter. Run status and migration commands with `--tenant alpha` for a single context tenant or `--all-tenants` for registered tenants. The CLI treats tenant identifiers as strings.
 
 Additions are automatic. To replace or remove indexes, run `mix ash_mongodb.generate_migrations change_indexes --allow-drop --dry-run`, review the snapshot against its predecessor, then generate without `--dry-run`. Apply with `mix ash_mongodb.migrate --allow-drop`. Only indexes previously created by this resource's migrations can be dropped. The runner verifies their live definitions before dropping them. Rollback recreates the previous definitions. Schedule a maintenance window for replacements, especially unique indexes. If MongoDB rejects a replacement, the runner attempts to restore the old indexes. Concurrent writes can prevent restoration or make a later rollback fail. Document transformations use explicit data migrations.
 
@@ -215,3 +215,88 @@ change {AshMongoDB.Tenants.Lifecycle, resources: [MyApp.Item], attribute: :id}
 
 Each resource must use context tenancy. A provisioning failure happens after
 the organization transaction commits. Retry provisioning for that identifier.
+
+## Enforce named document checks
+
+Import `Ash.Expr` in the resource. Compare attributes using their Ash names.
+The compiler resolves stored aliases and combines each rule with any generated
+JSON Schema. Each expression must return true using only the current document.
+
+```elixir
+mongodb do
+  repo MyApp.Mongo
+  collection "intervals"
+  validate_documents? true
+
+  check_constraints positive: [check: expr(low >= 0)],
+                    ordered: [
+                      check: expr(low <= high),
+                      fields: [:high],
+                      message: "must cover low"
+                    ]
+end
+```
+
+Preview with `AshMongoDB.Validator.definition(Interval)`. Generate and apply
+an index and validator migration to install the checks. MongoDB then checks
+ordinary driver writes too. Existing invalid documents need a separate audit.
+See [MongoDB validator expressions](https://www.mongodb.com/docs/manual/core/schema-validation/specify-query-expression-rules/).
+
+## Generate and resume document changes
+
+Create the initial baseline **before** editing the resource. It describes
+the current shape and makes no changes to existing documents.
+
+```bash
+mix ash_mongodb.generate_documents MyApp.Product
+```
+
+After renaming the attribute `cost` to `price`, preview the proposed changes,
+then write a new snapshot. Keep both files in version control.
+
+```bash
+mix ash_mongodb.generate_documents MyApp.Product --rename cost:price --dry-run
+mix ash_mongodb.generate_documents MyApp.Product --rename cost:price
+mix ash_mongodb.backfill MyApp.Product --dry-run
+mix ash_mongodb.backfill MyApp.Product --batch-size 250 --max-batches 10
+```
+
+The default path is `priv/ash_mongodb_documents`. Use `--tenant alpha` for
+context tenancy or `--collection photos` for a declared alternate collection.
+The collection option is also available for index migration, rollback and
+status with an explicit resource. Dry runs show pending plans. They do not
+test conversions on the data.
+
+The generator detects changes to stored sources, simple scalar conversions,
+and static scalar defaults. It retains removed fields. Resolve `:manual`
+entries explicitly before applying the plan. For example, populate a newly
+required field through a reviewed application migration, verify the data,
+then remove the corresponding manual step from the pending file. Conversion
+can lose precision. A rename stops if the destination already exists on the
+same document. A default fills absent fields and preserves explicit nulls on
+nullable attributes.
+
+Back up first and stop old writers. If the old validator rejects the new
+shape, deploy a transitional validator first. Run the backfill, verify the
+result, then deploy stricter validation. These operations bypass Ash actions,
+require a dedicated non-temporal collection and exclude attribute tenancy.
+The collection lock serializes migrations. Each document update is atomic.
+Previously changed records stay changed if the job stops. Repeat the same
+command until it reports `:complete`. The runner records checksums in
+`__ash_document_migrations` and rejects edits to started snapshots.
+Rolling back an index migration does not undo document updates.
+
+## Find orphaned references
+
+Run an audit before adding enforcement or after importing raw documents.
+
+```elixir
+reports = AshMongoDB.ReferenceAudit.plan(Branch, relationships: [:region], limit: 25)
+Enum.filter(reports, &(&1.count > 0))
+```
+
+The audit performs a MongoDB lookup for each selected relationship. The limit
+bounds the sample of child IDs, while the count covers all orphans. The plan
+suggests restoring a parent, reassigning the reference, or clearing a nullable
+reference. It never writes. Treat samples as private and recheck each record
+through an authorized action before making a repair.

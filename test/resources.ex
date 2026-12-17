@@ -6,6 +6,8 @@ defmodule TestDomain do
     resource(IntervalItem)
     resource(Region)
     resource(Branch)
+    resource(AreaKey)
+    resource(AreaChild)
     resource(AuthorView)
     resource(Asset)
     resource(AuthorSummary)
@@ -1120,5 +1122,77 @@ defmodule PolyNote do
       primary?(true)
       accept([:body])
     end
+  end
+end
+
+defmodule AreaKey do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("area_keys")
+    on_delete(children: :restrict)
+  end
+
+  multitenancy do
+    strategy(:attribute)
+    attribute(:org)
+  end
+
+  attributes do
+    attribute(:org, :string, allow_nil?: false)
+    attribute(:code, :string, primary_key?: true, allow_nil?: false, public?: true)
+    attribute(:number, :integer, primary_key?: true, allow_nil?: false, public?: true)
+  end
+
+  relationships do
+    has_many :children, AreaChild do
+      source_attribute(:code)
+      destination_attribute(:area_code)
+      filter(expr(area_number == parent(number)))
+    end
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read, :destroy])
+  end
+end
+
+defmodule AreaChild do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("area_children")
+    references([:area])
+    reference_fields(area: [area_number: :number])
+  end
+
+  multitenancy do
+    strategy(:attribute)
+    attribute(:org)
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:org, :string, allow_nil?: false)
+    attribute(:area_number, :integer, public?: true, allow_nil?: false)
+  end
+
+  relationships do
+    belongs_to :area, AreaKey do
+      source_attribute(:area_code)
+      destination_attribute(:code)
+      attribute_type(:string)
+      public?(true)
+      allow_nil?(false)
+      filter(expr(number == parent(area_number)))
+    end
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read])
   end
 end
