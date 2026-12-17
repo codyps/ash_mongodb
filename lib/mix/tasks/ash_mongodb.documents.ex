@@ -27,3 +27,31 @@ defmodule Mix.Tasks.AshMongodb.GenerateDocuments do
     Mix.shell().info(inspect(result, pretty: true, limit: :infinity))
   end
 end
+
+defmodule Mix.Tasks.AshMongodb.Backfill do
+  @moduledoc """
+  Apply reviewed document migrations in bounded batches.
+
+      mix ash_mongodb.backfill MyApp.Item --dry-run
+      mix ash_mongodb.backfill MyApp.Item --batch-size 100 --max-batches 10
+  """
+  use Mix.Task
+  @shortdoc "Resume pending MongoDB document migrations"
+  def run(args) do
+    Mix.Task.run("app.start")
+
+    {opts, [resource]} =
+      OptionParser.parse!(args,
+        strict: [
+          path: :string,
+          dry_run: :boolean,
+          batch_size: :integer,
+          max_batches: :integer,
+          tenant: :string
+        ]
+      )
+
+    result = AshMongoDB.Backfill.run(Module.concat([resource]), opts)
+    Mix.shell().info(inspect(result, pretty: true, limit: :infinity))
+  end
+end

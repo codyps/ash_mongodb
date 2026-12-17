@@ -38,4 +38,69 @@ defmodule DocumentMigrationTest do
     assert {:created, _} = DM.generate(TenantItem, opts)
     assert :unchanged = DM.generate(TenantItem, path: path)
   end
+
+  test "resume across restarts and guard completed history per tenant", %{tmp_dir: path} do
+    :ok = AshMongoDB.Sandbox.checkout()
+    baseline(path)
+    {:created, file} = DM.generate(TenantItem, path: path, rename: [legacy: :name])
+
+    for tenant <- ["one", "two"] do
+      db = AshMongoDB.Connection.options(TenantItem, %{tenant: tenant})
+      Mongo.insert_many!(TestRepo, "items", Enum.map(1..5, &%{"old" => &1, "extra" => 1}), db)
+    end
+
+    run = fn opts ->
+      AshMongoDB.Backfill.run(TenantItem, opts ++ [path: path, tenant: "one", batch_size: 2])
+    end
+
+    assert {:preview, [_, _]} = run.(dry_run: true)
+    assert %{status: :paused, modified: 2} = run.(max_batches: 1)
+    db = AshMongoDB.Connection.options(TenantItem, %{tenant: "one"})
+
+    Mongo.update_one!(
+      TestRepo,
+      "items",
+      %{"name" => %{"$exists" => true}},
+      %{"$set" => %{"value" => 8}},
+      db
+    )
+
+    assert %{status: :complete, modified: 12} = run.([])
+    assert %{modified: 0} = run.([])
+
+    assert 5 ==
+             Mongo.count_documents!(
+               TestRepo,
+               "items",
+               %{"name" => %{"$type" => "string"}, "extra" => 1},
+               db
+             )
+
+    assert 1 == Mongo.count_documents!(TestRepo, "items", %{"value" => 8}, db)
+
+    assert 5 ==
+             Mongo.count_documents!(
+               TestRepo,
+               "items",
+               %{"old" => %{"$exists" => true}},
+               AshMongoDB.Connection.options(TenantItem, %{tenant: "two"})
+             )
+
+    File.write!(file, String.replace(File.read!(file), "extra", "changed"))
+    assert_raise ArgumentError, ~r/history/, fn -> run.([]) end
+  end
+
+  test "never overwrite a rename target", %{tmp_dir: path} do
+    :ok = AshMongoDB.Sandbox.checkout()
+    baseline(path)
+    DM.generate(TenantItem, path: path, rename: [legacy: :name])
+    db = AshMongoDB.Connection.options(TenantItem, %{tenant: "x"})
+    Mongo.insert_one!(TestRepo, "items", %{"old" => 1, "name" => "keep"}, db)
+
+    assert_raise ArgumentError, ~r/target already exists/, fn ->
+      AshMongoDB.Backfill.run(TenantItem, path: path, tenant: "x")
+    end
+
+    assert %{"old" => 1, "name" => "keep"} = Mongo.find_one(TestRepo, "items", %{}, db)
+  end
 end

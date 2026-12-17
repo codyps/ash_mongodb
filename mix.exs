@@ -55,6 +55,7 @@ defmodule AshMongoDB.MixProject do
             AshMongoDB.Indexes,
             AshMongoDB.Migrations,
             AshMongoDB.DocumentMigration,
+            AshMongoDB.Backfill,
             AshMongoDB.SearchIndex,
             AshMongoDB.Sharding
           ]

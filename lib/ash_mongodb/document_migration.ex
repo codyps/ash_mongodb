@@ -81,7 +81,8 @@ defmodule AshMongoDB.DocumentMigration do
   defp dir(r, opts),
     do: Path.join(Keyword.get(opts, :path, "priv/ash_mongodb_documents"), inspect(r))
 
-  defp plans(r, opts) do
+  @doc false
+  def plans(r, opts) do
     Path.wildcard(Path.join(dir(r, opts), "*.exs"))
     |> Enum.sort()
     |> Enum.with_index(1)
@@ -150,6 +151,9 @@ defmodule AshMongoDB.DocumentMigration do
 
     changes ++ removed
   end
+
+  defp addition(%{source: field, required: true, default: value}) when not is_nil(value),
+    do: [{:required_default, field, value}]
 
   defp addition(%{source: field, default: value}) when not is_nil(value),
     do: [{:default, field, value}]
