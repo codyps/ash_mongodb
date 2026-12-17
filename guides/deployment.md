@@ -88,3 +88,27 @@ Declare `shard_key(org: 1, id: :hashed)` in the MongoDB block using ordered Ash 
 `Sharding.assign_zone(Resource, "second", "east")` changes cluster-wide membership. Use `zone_range(Resource, lower, upper, "east")` for a half-open range on an already sharded collection or pass nil to remove it. Supply native key values in declared order, including hashed values for hashed fields. See the [two-shard test](integration/shards.exs).
 
 The pinned MongoDB driver does not support the encrypted BSON subtype used by native client-side field encryption and Queryable Encryption. Those features are unavailable.
+
+## Recommend a compound index
+
+Start with the same Ash filter and sort as the application. Include the
+stable sort used for keyset navigation when the read action is paginated.
+
+```elixir
+require Ash.Query
+query =
+  Post
+  |> Ash.Query.filter(author_id == ^author_id)
+  |> Ash.Query.sort(likes: :desc_nils_last)
+
+{:ok, suggestion} = AshMongoDB.Indexes.recommend(query, keyset?: true)
+# For an ordinary single ID and default pagination order
+# suggestion.key == [{"author_id", 1}, {"likes", -1}, {"_id", 1}]
+```
+
+The suggestion uses stored names. Review `warnings` for predicates or
+transformations that prevent a complete recommendation. The adapter checks
+declared key prefixes, including reverse scans, without contacting MongoDB.
+It does not create indexes or estimate selectivity. Review the
+[MongoDB index ordering guidance](https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/)
+and compare `AshMongoDB.diagnostics/1` before and after a migration.
