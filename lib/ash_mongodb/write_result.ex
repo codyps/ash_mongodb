@@ -67,7 +67,7 @@ defmodule AshMongoDB.WriteResult do
   defp attach(record, r, operation, before, current, c) do
     fields =
       for a <- Info.attributes(r),
-          key = Document.field(r, a.name),
+          key = Document.field(r, a),
           Map.fetch(before || %{}, key) !== Map.fetch(current || %{}, key),
           do: a
 
@@ -95,7 +95,7 @@ defmodule AshMongoDB.WriteResult do
       if before && allowed != [] do
         for a <- visible,
             a.name in allowed,
-            key = Document.field(r, a.name),
+            key = Document.field(r, a),
             Map.has_key?(before, key),
             into: %{},
             do: {a.name, Document.cast(a, before[key])}

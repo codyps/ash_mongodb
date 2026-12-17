@@ -757,7 +757,16 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
-  defp bson_document(doc), do: doc |> BSON.encode() |> BSON.decode()
+  # Primitive values with string keys already have their decoded BSON form.
+  # Dates, nested values, custom encoders and atom keys still need normalization.
+  defp bson_document(doc) do
+    if Enum.all?(doc, fn {key, value} ->
+         is_binary(key) and
+           (is_integer(value) or is_binary(value) or is_boolean(value) or is_nil(value))
+       end),
+       do: doc,
+       else: doc |> BSON.encode() |> BSON.decode()
+  end
 
   defp upsert_update(r, c, keys, d) do
     set = Document.dump(r, upsert_fields(r, c, keys))
@@ -1274,7 +1283,55 @@ defmodule AshMongoDB.DataLayer do
   end
 
   defp tracked_update(r, c, match) do
-    [%{"$set" => fields}] = changes(r, c)
+    [%{"$set" => fields}] = update = changes(r, c)
+
+    with [{key, expression}] <- Map.to_list(fields),
+         true <- is_map(expression),
+         [{op, [ref, %{"$literal" => n}]}] <- Map.to_list(expression),
+         true <- op in ["$add", "$subtract"] and is_integer(n) and ref == "$" <> key,
+         [{attr, _}] <- c.atomics,
+         Ash.Type.Integer <- Info.attribute(r, attr).type do
+      delta = if op == "$add", do: n, else: -n
+      increment_returning(r, c, match, update, key, delta)
+    else
+      _ -> guarded_update(r, c, match, fields)
+    end
+  end
+
+  # MongoDB can promote overflowing arithmetic to floating point. Only
+  # reconstruct a result when the stored operand and sum are exact integers.
+  # A miss writes nothing, so nullable, missing and overflow cases can safely
+  # use the general expression path. Never replay errors or ambiguous writes.
+  defp increment_returning(r, c, match, update, key, delta) do
+    field = "$" <> key
+
+    bound =
+      if delta >= 0,
+        do: %{"$lte" => [field, 9_223_372_036_854_775_807 - delta]},
+        else: %{"$gte" => [field, -9_223_372_036_854_775_808 - delta]}
+
+    exact = %{"$in" => [%{"$type" => field}, ["int", "long"]]}
+    guard = %{"$and" => [match, %{"$expr" => %{"$and" => [exact, bound]}}]}
+
+    with {:ok, res} <-
+           Mongo.find_one_and_update(
+             repo(r),
+             source(r),
+             guard,
+             update,
+             [return_document: :before] ++ opts(r, c)
+           )
+           |> Pipeline.translate_error(c.atomics) do
+      if res.value do
+        current = Map.update!(res.value, key, &(&1 + delta))
+        {:ok, WriteResult.load(r, :update, res.value, current, c)}
+      else
+        update_expression(r, c, match, [key], @guard_retries)
+      end
+    end
+  end
+
+  defp guarded_update(r, c, match, fields) do
     run = fn -> update_expression(r, c, match, Map.keys(fields), @guard_retries) end
     # BSON document equality depends on key order, which decoding into an
     # Elixir map can lose. Use a snapshot instead of re-encoding the guard.

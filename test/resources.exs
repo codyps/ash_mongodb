@@ -124,6 +124,11 @@ defmodule Author do
       change(atomic_update(:name, expr(if score > 0, do: name, else: nil)))
     end
 
+    update :subtract do
+      argument(:by, :integer, allow_nil?: false)
+      change(atomic_update(:score, expr(score - ^arg(:by))))
+    end
+
     update :bump do
       change(atomic_update(:score, expr(score + 2)))
     end

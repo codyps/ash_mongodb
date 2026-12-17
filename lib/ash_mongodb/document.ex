@@ -2,9 +2,12 @@ defmodule AshMongoDB.Document do
   @moduledoc false
   alias Ash.Resource.Info
 
-  def field(r, name) do
-    a = Info.attribute(r, name) || raise ArgumentError, "unknown attribute #{inspect(name)}"
+  def field(r, name) when not is_struct(name, Ash.Resource.Attribute) do
+    attr = Info.attribute(r, name) || raise ArgumentError, "unknown attribute #{inspect(name)}"
+    field(r, attr)
+  end
 
+  def field(r, %Ash.Resource.Attribute{} = a) do
     if a.primary_key? and Info.primary_key(r) == [a.name] and not Info.temporal?(r),
       do: "_id",
       else: to_string(a.source || a.name)
@@ -38,7 +41,7 @@ defmodule AshMongoDB.Document do
   def dump(r, attrs) do
     Map.new(attrs, fn {k, v} ->
       a = Info.attribute(r, k)
-      {field(r, k), encode(a, v)}
+      {field(r, a), encode(a, v)}
     end)
   end
 
@@ -106,7 +109,7 @@ defmodule AshMongoDB.Document do
   end
 
   def load(r, doc, extras \\ []) do
-    attrs = Enum.map(Info.attributes(r), fn a -> {a.name, cast(a, doc[field(r, a.name)])} end)
+    attrs = Enum.map(Info.attributes(r), fn a -> {a.name, cast(a, doc[field(r, a)])} end)
     record = struct(r, attrs) |> put_in([Access.key!(:__meta__), Access.key!(:state)], :loaded)
 
     Enum.reduce(extras, record, fn {key, kind, a}, rec ->

@@ -113,6 +113,23 @@ defmodule WriteResultTest do
     assert %{operation: :destroy, outcome: :deleted, deleted_count: 1} = write_result(deleted)
   end
 
+  test "integer arithmetic tracks exact pre-images across zero, negative and nullable cases" do
+    row = Ash.create!(Author, %{name: "arith", score: 2_147_483_647})
+    bumped = Ash.update!(row, %{}, action: :bump)
+    assert bumped.score == 2_147_483_649
+    same = Ash.update!(row, %{by: 0}, action: :subtract)
+    assert outcome(same) == :unchanged
+    assert same.score == bumped.score
+    sub = Ash.update!(row, %{by: 5}, action: :subtract)
+    assert sub.score == 2_147_483_644
+    assert write_result(sub).previous_values == %{score: bumped.score}
+    assert Ash.get!(Author, row.id).score == sub.score
+    empty = Ash.create!(Author, %{name: "empty", score: nil})
+    result = Ash.update!(empty, %{}, action: :bump)
+    assert result.score == nil
+    assert outcome(result) == :unchanged
+  end
+
   test "concurrent increments each report their own pre-image" do
     a = Ash.create!(Author, %{name: "counter"})
 
