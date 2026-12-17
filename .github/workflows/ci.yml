@@ -22,6 +22,14 @@ jobs:
           mix docs --warnings-as-errors
 
   test:
+    name: MongoDB ${{ matrix.mongo }} / Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }} / Ash ${{ matrix.ash }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mongo: "7.0", elixir: "1.18.4", otp: "27", ash: locked}
+          - {mongo: "8.0", elixir: "1.18.4", otp: "27", ash: locked}
+          - {mongo: "8.0", elixir: "1.19.4", otp: "28", ash: latest}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -37,11 +45,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: "27"
-          elixir-version: "1.18.4"
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
       - name: Start single-node replica set
         run: |
-          docker run -d --name mongo --network host mongo:7.0 --replSet rs0 --port 27019 --bind_ip 127.0.0.1
+          docker run -d --name mongo --network host mongo:${{ matrix.mongo }} --replSet rs0 --port 27019 --bind_ip 127.0.0.1
           for i in {1..30}; do
             if docker exec mongo mongosh --quiet --port 27019 --eval 'db.adminCommand({ping: 1})'; then break; fi
             sleep 2
@@ -53,7 +61,12 @@ jobs:
           MIX_ENV: test
         run: |
           mix deps.get --check-locked
-          mix format --check-formatted
+          if [[ "${{ matrix.ash }}" == latest ]]; then
+            mix deps.update ash
+          else
+            mix format --check-formatted
+          fi
+          mix deps | grep '^\* ash '
           mix compile --warnings-as-errors
           mix test --warnings-as-errors --cover
           mix hex.build
@@ -66,6 +79,7 @@ jobs:
           MONGODB_URL="mongodb://127.0.0.1:27019/ash_bench?replicaSet=rs0" SAMPLES=3 ROWS=1000 mix run bench/keyset.exs
           python3 -m unittest discover -s bench -p 'test_*.py'
       - name: Verify benchmark results on all adapters
+        if: matrix.ash == 'locked'
         working-directory: bench
         env:
           MONGODB_URL: mongodb://127.0.0.1:27019/ash_bench?replicaSet=rs0
