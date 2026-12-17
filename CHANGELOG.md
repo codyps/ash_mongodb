@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.0
+
+### Upgrading from 0.3.0
+
+Use `{:ash_mongodb, "~> 0.4.0"}` and run `mix deps.update ash_mongodb`.
+No data migration is required. If you match on MongoDB validation error
+code 121, handle Ash invalid attribute or invalid changes errors instead.
+Transaction conflicts retain their driver labels for retry handling.
+
+### Query tools and diagnostics
+
+- Call `AshMongoDB.Indexes.recommend/2` to suggest compound keys from
+  filters and sort order. Pass `keyset?: true` to include the stable sort.
+- Inspect standalone aggregates with `AshMongoDB.aggregate_pipeline/2`
+  and atomic updates or destroys with `AshMongoDB.write_plan/2`.
+  These previews can include literal values and skip authorization.
+- Use `AshMongoDB.error_hint/1` to diagnose transaction failures.
+  Validator errors omit rejected values and unsupported expressions
+  include guidance on how to rewrite the query.
+
+### Deployment and documentation
+
+- Preview migrations and rollbacks with `--dry-run`. Review proposed index
+  builds, replacements, validator changes, ownership conflicts and current
+  collection sizes before deploying.
+- Fixed the broken analytics link in the HexDocs API reference. CI now
+  checks generated pages and anchors.
+
 ## 0.3.0
 
 ### Upgrading from 0.2.1
