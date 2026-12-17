@@ -14,6 +14,7 @@ defmodule TestDomain do
     resource(Follow)
     resource(Entry)
     resource(TenantItem)
+    resource(Organization)
     resource(ScopedItem)
     resource(ArchivedAuthor)
     resource(AuditItem)
@@ -1035,5 +1036,33 @@ defmodule Branch do
   actions do
     default_accept(:*)
     defaults([:read, :create, :update, :destroy])
+  end
+end
+
+defmodule Organization do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("organizations")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+  end
+
+  actions do
+    defaults([:read])
+
+    create :create do
+      primary?(true)
+      change({AshMongoDB.Tenants.Lifecycle, resources: [TenantItem], attribute: :id})
+    end
+
+    destroy :destroy do
+      require_atomic?(false)
+      primary?(true)
+      change({AshMongoDB.Tenants.Lifecycle, resources: [TenantItem], attribute: :id})
+    end
   end
 end

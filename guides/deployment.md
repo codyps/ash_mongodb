@@ -189,3 +189,29 @@ populated references are invalid. Updates to referenced identities default to
 to clear every component. Primary keys remain immutable. Overlapping cascading
 updates require explicit reassignment. These direct transactional writes bypass
 child Ash actions. Writes outside the adapter bypass relationship enforcement.
+
+## Provision and migrate tenant databases
+
+```elixir
+AshMongoDB.Tenants.provision(Item, "alpha")
+AshMongoDB.Tenants.register(Item, "existing")
+AshMongoDB.Tenants.list(Item)
+AshMongoDB.Tenants.migrate_all(Item, dry_run: true)
+```
+
+Use `mix ash_mongodb.status --resource MyApp.Item --all-tenants` to inspect
+the registry's active databases. Preview with `mix ash_mongodb.migrate
+--resource MyApp.Item --all-tenants --dry-run` and remove the dry-run flag to
+apply. Register older tenants explicitly because hashed database names cannot
+recover the original identifiers. Keep those identifiers and the registry
+private. Provisioning is idempotent and retirement preserves all data.
+
+On the resource representing the organization, attach the following change
+to top-level create and destroy actions. Use `require_atomic? false` on destroy.
+
+```elixir
+change {AshMongoDB.Tenants.Lifecycle, resources: [MyApp.Item], attribute: :id}
+```
+
+Each resource must use context tenancy. A provisioning failure happens after
+the organization transaction commits. Retry provisioning for that identifier.

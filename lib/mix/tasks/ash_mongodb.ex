@@ -15,6 +15,7 @@ defmodule AshMongoDB.MigrationTask do
           resource: :string,
           path: :string,
           tenant: :string,
+          all_tenants: :boolean,
           name: :string,
           allow_drop: :boolean,
           dry_run: :boolean,
@@ -40,6 +41,9 @@ defmodule AshMongoDB.MigrationTask do
          (action not in [:generate, :up, :down] && opts[:dry_run]),
        do: Mix.raise("Use ash_mongodb.status to preview pending migrations")
 
+    if opts[:all_tenants] && (opts[:tenant] || action not in [:up, :status]),
+      do: Mix.raise("use --all-tenants alone for migrate or status")
+
     if action == :down && !opts[:resource], do: Mix.raise("Specify --resource for rollback")
     selected = Enum.filter(resources, &(Ash.Resource.Info.data_layer(&1) == DataLayer))
     if selected == [], do: Mix.raise("No MongoDB resources found")
@@ -47,7 +51,7 @@ defmodule AshMongoDB.MigrationTask do
     targets =
       Enum.filter(selected, fn resource ->
         context? = Ash.Resource.Info.multitenancy_strategy(resource) == :context
-        action in [:generate, :squash] or context? == !!opts[:tenant]
+        action in [:generate, :squash] or context? == !!(opts[:tenant] || opts[:all_tenants])
       end)
 
     if targets == [],
@@ -56,7 +60,11 @@ defmodule AshMongoDB.MigrationTask do
           "Use --tenant only for context resources and supply a tenant for those resources"
         )
 
-    for r <- targets do
+    for r <- targets,
+        tenant <- if(opts[:all_tenants], do: AshMongoDB.Tenants.list(r), else: [opts[:tenant]]) do
+      opts = Keyword.put(opts, :tenant, tenant)
+      if opts[:all_tenants], do: Mix.shell().info("Tenant #{inspect(tenant)}")
+
       result =
         case action do
           :generate -> Migrations.generate(r, opts)
@@ -96,6 +104,7 @@ defmodule Mix.Tasks.AshMongodb.Migrate do
   @moduledoc """
   Apply pending snapshots. Review index removals before passing `--allow-drop`.
 
+      mix ash_mongodb.migrate --resource MyApp.Item --all-tenants --dry-run
       mix ash_mongodb.migrate --resource MyApp.Item --dry-run
       mix ash_mongodb.migrate --resource MyApp.Item
   """
