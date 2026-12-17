@@ -1,6 +1,8 @@
 defmodule AshMongoDB.Analytics do
   @moduledoc """
-  MongoDB reports over authorized Ash queries. `run_trusted!/1`
+  MongoDB reports over authorized Ash queries.
+
+  `run_trusted!/1`
   aggregates directly on a collection and bypasses action processing.
 
   See [reports](reports.html) for examples with multiple measures.

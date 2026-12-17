@@ -20,6 +20,7 @@ jobs:
         run: |
           mix deps.get --check-locked
           mix docs --warnings-as-errors
+          python3 .github/scripts/check_doc_links.py
 
   test:
     name: MongoDB ${{ matrix.mongo }} / Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }} / Ash ${{ matrix.ash }}
