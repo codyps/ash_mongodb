@@ -278,6 +278,12 @@ defmodule AshMongoDB.DataLayer do
   def fetch(r, p, scope), do: fetch(r, p, scope, nil)
 
   defp fetch(r, p, scope, decode) do
+    with {:ok, stream} <- open_cursor(r, p, scope) do
+      {:ok, if(decode, do: Enum.map(stream, decode), else: Enum.to_list(stream))}
+    end
+  end
+
+  defp open_cursor(r, p, scope) do
     options = Map.get(scope, :read_options, [])
 
     options =
@@ -294,8 +300,7 @@ defmodule AshMongoDB.DataLayer do
 
       %Mongo.Stream{} = stream ->
         # Mongo accepts maxTimeMS on aggregate, but not on ordinary getMore.
-        cursor = %{stream | opts: Keyword.delete(stream.opts, :max_time)}
-        {:ok, if(decode, do: Enum.map(cursor, decode), else: Enum.to_list(cursor))}
+        {:ok, %{stream | opts: Keyword.delete(stream.opts, :max_time)}}
     end
   end
 
@@ -801,12 +806,14 @@ defmodule AshMongoDB.DataLayer do
 
   # Leave space for the update envelope, filters and command metadata.
   # Keep order and the transaction boundary across all wire commands.
-  defp command_batches(r, cs) do
+  defp command_batches(r, cs), do: sized_batches(cs, &Document.dump(r, &1.attributes))
+
+  defp sized_batches(cs, document) do
     Stream.chunk_while(
       cs,
       {[], 0, 0},
       fn c, {rows, n, bytes} ->
-        size = IO.iodata_length(BSON.encode(Document.dump(r, c.attributes)))
+        size = IO.iodata_length(BSON.encode(document.(c)))
 
         if size > 16 * 1024 * 1024,
           do: raise(ArgumentError, "document exceeds MongoDB BSON limit")
@@ -1079,7 +1086,7 @@ defmodule AshMongoDB.DataLayer do
   # $lookup cannot be used directly in an update pipeline. Freeze all
   # targets and evaluate every expression against the same snapshot
   # before issuing any writes, including for self-referential joins.
-  defp snapshot_write(r, c, p, kind) do
+  defp snapshot_write(r, c, p, kind, return? \\ true) do
     {steps, fields} =
       if kind == :destroy,
         do: {[], %{}},
@@ -1087,29 +1094,38 @@ defmodule AshMongoDB.DataLayer do
 
     pipeline = p ++ [%{"$project" => %{"_id" => 1}}]
 
-    with {:ok, ids} <- fetch(r, pipeline, c) do
-      ids = Enum.uniq(Enum.map(ids, & &1["_id"]))
-      key = "__ash_old_" <> Integer.to_string(System.unique_integer([:positive]))
+    with {:ok, ids} <- fetch(r, pipeline, c, &Map.fetch!(&1, "_id")) do
+      ids = Enum.uniq(ids)
+
+      compact? =
+        kind == :update and not Info.temporal?(r) and not Integrity.enabled?(r, kind) and
+          (!return? or length(ids) > 1000)
+
+      projection = %{"fields" => %{"$mergeObjects" => [%{}, fields]}}
 
       select =
-        [%{"$set" => %{key => "$$ROOT"}}] ++
-          steps ++
-          [
-            %{
-              "$project" => %{
-                "before" => "$" <> key,
-                "fields" => %{"$mergeObjects" => [%{}, fields]}
-              }
-            }
-          ]
+        if compact? do
+          steps ++ [%{"$project" => projection}]
+        else
+          key = "__ash_old_" <> Integer.to_string(System.unique_integer([:positive]))
 
+          [%{"$set" => %{key => "$$ROOT"}}] ++
+            steps ++
+            [%{"$project" => Map.put(projection, "before", "$" <> key)}]
+        end
+
+      # Finish every lookup before changing any document. Index only one
+      # chunk at a time, preserving the original order of the selected IDs.
       with {:ok, groups} <-
-             ordered(Enum.chunk_every(ids, 1000), fn chunk ->
+             ordered(Stream.chunk_every(ids, 1000), fn chunk ->
                p = [%{"$match" => %{"_id" => %{"$in" => chunk}}} | select]
-               fetch(r, p, c) |> Pipeline.translate_error(c.atomics)
+
+               with {:ok, docs} <- fetch(r, p, c) |> Pipeline.translate_error(c.atomics) do
+                 by_id = Map.new(docs, &{&1["_id"], &1})
+                 {:ok, Enum.map(chunk, &Map.fetch!(by_id, &1))}
+               end
              end) do
-        indexed = Map.new(List.flatten(groups), &{&1["_id"], &1})
-        rows = Enum.map(ids, &Map.fetch!(indexed, &1))
+        rows = Stream.concat(groups)
 
         cond do
           kind == :destroy and Integrity.enabled?(r, kind) ->
@@ -1124,28 +1140,48 @@ defmodule AshMongoDB.DataLayer do
             if Integrity.enabled?(r, kind),
               do: Enum.each(rows, &Integrity.check(r, c, Map.merge(&1["before"], &1["fields"])))
 
-            write_values(r, c, kind, rows)
+            write_values(r, c, kind, rows, return?)
         end
       end
     end
   end
 
-  defp write_values(r, c, kind, rows) do
+  defp write_values(r, c, kind, rows, return?) do
+    batches = sized_batches(rows, &%{"_id" => &1["_id"], "fields" => &1["fields"]})
+
     with {:ok, groups} <-
-           ordered(Enum.chunk_every(rows, 1000), fn chunk ->
+           ordered(batches, fn chunk ->
              updates =
                Enum.map(chunk, fn row ->
                  [q: %{"_id" => row["_id"]}, u: %{"$set" => row["fields"]}]
                end)
 
-             with {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, c)) do
-               {:ok,
-                Enum.map(chunk, fn %{"before" => old, "fields" => values} ->
-                  WriteResult.load(r, kind, old, Map.merge(old, values), c)
-                end)}
+             with {:ok, originals} <- originals(r, c, chunk, return?),
+                  {:ok, result} <- Mongo.update(repo(r), source(r), updates, opts(r, c)) do
+               if return? do
+                 {:ok,
+                  Enum.zip_with(chunk, originals, fn row, old ->
+                    WriteResult.load(r, kind, old, Map.merge(old, row["fields"]), c)
+                  end)}
+               else
+                 Operation.counts(r, kind, result)
+                 {:ok, []}
+               end
              end
            end),
          do: {:ok, List.flatten(groups)}
+  end
+
+  # Distinct IDs and already frozen assignments let us read the original
+  # values for just this chunk, even when an earlier chunk has been written.
+  defp originals(_, _, _, return?) when return? in [false, nil], do: {:ok, []}
+
+  defp originals(_, _, [%{"before" => _} | _] = chunk, _),
+    do: {:ok, Enum.map(chunk, & &1["before"])}
+
+  defp originals(r, c, chunk, _) do
+    sel = %{"_id" => %{"$in" => Enum.map(chunk, & &1["_id"])}}
+    reload_batch(r, c, sel, chunk)
   end
 
   @impl Ash.DataLayer
@@ -1202,7 +1238,13 @@ defmodule AshMongoDB.DataLayer do
           {p, _} = Pipeline.build(merge_filter(%{q | as_of: at}, c.filter))
 
           with {:ok, rows} <-
-                 snapshot_write(r, %{c | as_of: at}, [%{"$match" => tenant_filter(c)} | p], kind) do
+                 snapshot_write(
+                   r,
+                   %{c | as_of: at},
+                   [%{"$match" => tenant_filter(c)} | p],
+                   kind,
+                   o[:return_records?]
+                 ) do
             if o[:return_records?] do
               {:ok, Enum.map(rows, &Bulk.put_metadata(&1, c))}
             else
@@ -1458,7 +1500,7 @@ defmodule AshMongoDB.DataLayer do
               [%{"$project" => Map.new(["_id" | touched], &{&1, 1})}]
           end
 
-        with {:ok, docs} <- fetch(r, pipeline ++ select, c) do
+        with {:ok, plan, docs} <- targets(r, pipeline ++ select, c, plan, touched) do
           docs
           |> Stream.uniq_by(& &1["_id"])
           |> Stream.chunk_every(1000)
@@ -1498,6 +1540,20 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
+  # A cursor that fits in the initial MongoDB response can reuse all
+  # pre-images. For larger results freeze just the IDs and changed fields,
+  # then reload the stored rows in bounded batches after each update.
+  defp targets(r, pipeline, c, plan, touched) do
+    with {:ok, cursor} <- open_cursor(r, pipeline, c) do
+      if is_tuple(plan) and cursor.cursor != 0 do
+        keys = if WriteResult.track_updates?(r), do: ["_id" | touched], else: ["_id"]
+        {:ok, :fetch, Enum.map(cursor, &Map.take(&1, keys))}
+      else
+        {:ok, plan, Enum.to_list(cursor)}
+      end
+    end
+  end
+
   # Only simple selections expose unmodified pre-images. The transaction
   # ensures that the selected versions are the ones update_many changed.
   defp return_plan(r, c, [%{"$set" => fields}]) do
@@ -1526,10 +1582,14 @@ defmodule AshMongoDB.DataLayer do
         {:ok, Enum.map(batch, &post_image(&1, plan))}
 
       true ->
-        with {:ok, docs} <- fetch(r, [%{"$match" => sel}], c) do
-          by_id = Map.new(docs, &{&1["_id"], &1})
-          {:ok, Enum.map(batch, &Map.fetch!(by_id, &1["_id"]))}
-        end
+        reload_batch(r, c, sel, batch)
+    end
+  end
+
+  defp reload_batch(r, c, sel, batch) do
+    with {:ok, docs} <- fetch(r, [%{"$match" => sel}], c) do
+      by_id = Map.new(docs, &{&1["_id"], &1})
+      {:ok, Enum.map(batch, &Map.fetch!(by_id, &1["_id"]))}
     end
   end
 
