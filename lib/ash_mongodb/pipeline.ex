@@ -639,6 +639,12 @@ defmodule AshMongoDB.Pipeline do
   end
 
   defp nullable(v), do: %{"$ifNull" => [v, nil]}
+  # An existence check only needs evidence of one match, never the child document.
+  @exists_marker [
+    %{"$limit" => 1},
+    %{"$project" => %{"_id" => 0, "matched" => %{"$literal" => true}}}
+  ]
+
   defp literal(v), do: %{"$literal" => v}
   defp expr(_, %Bound{value: value}), do: {[], value}
   defp expr(r, %Ash.Filter{expression: e}), do: expr(r, e)
@@ -673,7 +679,7 @@ defmodule AshMongoDB.Pipeline do
     do: expr(r, hydrate(r, c.module.expression(c.opts, c.context)))
 
   defp expr(r, %Exists{related?: false, resource: dest, expr: e}) do
-    {steps, k} = unrelated(r, dest, filter(dest, e) ++ [%{"$limit" => 1}])
+    {steps, k} = unrelated(r, dest, filter(dest, e) ++ @exists_marker)
     {steps, %{"$gt" => [%{"$size" => "$" <> k}, 0]}}
   end
 
@@ -693,7 +699,14 @@ defmodule AshMongoDB.Pipeline do
   defp expr(r, %Exists{at_path: at, path: path, expr: e, related?: true}) do
     path = at ++ path
     dest = Info.related(r, path)
-    {steps, key} = lookup(r, path, filter(dest, e) ++ [%{"$limit" => 1}])
+    tail = filter(dest, e)
+    hops = hops(r, path, %{})
+
+    {steps, key} =
+      if length(hops) > 1 and not correlated?(tail),
+        do: exists_join(r, hops, tail),
+        else: join(r, hops, tail ++ @exists_marker)
+
     {steps, %{"$gt" => [%{"$size" => "$" <> key}, 0]}}
   end
 
@@ -1268,6 +1281,26 @@ defmodule AshMongoDB.Pipeline do
     List.flatten(hops)
   end
 
+  # For an uncorrelated terminal predicate, each hop can stop at the first
+  # descendant that satisfies the rest of the path. Moving parent references
+  # would change their scope, so those use the ordinary flattened join.
+  defp exists_join(r, [hop], tail), do: join(r, [hop], tail ++ @exists_marker)
+
+  defp exists_join(r, [{rel, _} = hop | rest], tail) do
+    {steps, key} = exists_join(rel.destination, rest, tail)
+    matched = %{"$match" => %{(key <> ".0") => %{"$exists" => true}}}
+    join(r, [hop], steps ++ [matched | @exists_marker])
+  end
+
+  defp correlated?("$$ash_parent" <> _), do: true
+  defp correlated?("$$ash_ancestors" <> _), do: true
+  defp correlated?(items) when is_list(items), do: Enum.any?(items, &correlated?/1)
+
+  defp correlated?(doc) when is_map(doc) and not is_struct(doc),
+    do: Enum.any?(doc, fn {_, value} -> correlated?(value) end)
+
+  defp correlated?(_), do: false
+
   defp join(r, [{rel, extra} | rest], tail) do
     dest = rel.destination
     unless DataLayer.can?(r, {:join, dest}), do: raise(ArgumentError, "cross-topology join")
@@ -1308,22 +1341,26 @@ defmodule AshMongoDB.Pipeline do
 
     key = fresh()
 
-    stage =
-      Map.merge(fields, %{
-        "from" => DataLayer.source(dest),
-        "as" => key,
-        "let" => %{"ash_parent" => "$$ROOT", "ash_ancestors" => ["$$ROOT"]},
-        "pipeline" =>
-          Enum.map(prefix ++ conditions ++ more ++ tail, fn
-            %{"$lookup" => _} = nested ->
-              put_in(nested, ["$lookup", "let", "ash_ancestors"], %{
-                "$concatArrays" => [["$$ROOT"], "$$ash_ancestors"]
-              })
+    pipeline =
+      Enum.map(prefix ++ conditions ++ more ++ tail, fn
+        %{"$lookup" => %{"let" => %{"ash_ancestors" => _}}} = nested ->
+          put_in(nested, ["$lookup", "let", "ash_ancestors"], %{
+            "$concatArrays" => [["$$ROOT"], "$$ash_ancestors"]
+          })
 
-            stage ->
-              stage
-          end)
-      })
+        stage ->
+          stage
+      end)
+
+    stage =
+      Map.merge(fields, %{"from" => DataLayer.source(dest), "as" => key, "pipeline" => pipeline})
+
+    # Capturing $$ROOT forces the whole parent document into the lookup even
+    # when the child only needs the indexed localField/foreignField pair.
+    stage =
+      if correlated?(pipeline),
+        do: Map.put(stage, "let", %{"ash_parent" => "$$ROOT", "ash_ancestors" => ["$$ROOT"]}),
+        else: stage
 
     {[%{"$lookup" => stage}], key}
   end

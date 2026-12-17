@@ -54,6 +54,29 @@ defmodule DataLayerTest do
              2
   end
 
+  test "multi-hop existence stops at a marker at every hop and keeps parent scope" do
+    a = author("root", 4)
+    b = author("first", 1)
+    c = author("second", 4)
+
+    for dest <- [b, c], do: Ash.create!(Follow, %{from_id: a.id, to_id: dest.id})
+    query = Ash.Query.filter(Author, exists(following, score == 4))
+    assert [%{name: "root"}] = Ash.read!(query)
+    assert {:ok, [%{"$lookup" => outer} | _]} = AshMongoDB.pipeline(query)
+    inner = Enum.find_value(outer["pipeline"], & &1["$lookup"])
+
+    for stage <- [outer, inner] do
+      refute Map.has_key?(stage, "let")
+
+      assert [%{"$limit" => 1}, %{"$project" => %{"_id" => 0, "matched" => _}}] =
+               Enum.take(stage["pipeline"], -2)
+    end
+
+    correlated = Ash.Query.filter(Author, exists(following, score == parent(score)))
+    assert [%{name: "root"}] = Ash.read!(correlated)
+    assert Ash.count!(Ash.Query.filter(Author, not exists(following, score == 4))) == 2
+  end
+
   test "numeric ranges exclude missing and nil fields and preserve both bounds" do
     for {name, n} <- [{"low", 1}, {"mid", 2}, {"high", 3}, {"null", nil}], do: author(name, n)
 
