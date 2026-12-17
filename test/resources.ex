@@ -3,6 +3,7 @@ defmodule TestDomain do
 
   resources do
     resource(Author)
+    resource(IntervalItem)
     resource(AuthorView)
     resource(Asset)
     resource(AuthorSummary)
@@ -940,5 +941,32 @@ defmodule ReportItem do
     policy action_type(:read) do
       authorize_if(expr(owner == ^actor(:id)))
     end
+  end
+end
+
+defmodule IntervalItem do
+  import Ash.Expr
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("intervals")
+    validate_documents?(true)
+
+    check_constraints(
+      positive: [check: expr(low >= 0)],
+      ordered: [check: expr(low <= high), fields: [:high], message: "must cover low"]
+    )
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:low, :integer, public?: true, allow_nil?: false)
+    attribute(:high, :integer, public?: true, allow_nil?: false, source: :upper)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update, :destroy])
   end
 end

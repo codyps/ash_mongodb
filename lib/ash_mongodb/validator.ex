@@ -2,7 +2,17 @@ defmodule AshMongoDB.Validator do
   @moduledoc """
   Generates MongoDB collection validators from Ash attributes.
 
-  Enable `validate_documents? true` in the resource and apply a migration.
+  Enable `validate_documents? true` for type checks. Named checks work independently.
+  Import `Ash.Expr` in the resource to use `expr/1`.
+  Generate and apply a migration after changing either option.
+
+      mongodb do
+        check_constraints ordered: [check: expr(start_at <= end_at),
+          fields: [:end_at], message: "must follow the start"]
+      end
+
+  Only document-local expressions are allowed. The result must be true.
+  See [query operator validators](https://www.mongodb.com/docs/manual/core/schema-validation/specify-query-expression-rules/).
 
   See [MongoDB schema validation](https://www.mongodb.com/docs/manual/core/schema-validation/).
   """
@@ -11,12 +21,45 @@ defmodule AshMongoDB.Validator do
   alias AshMongoDB.Document
 
   @doc """
-  Preview the generated `$jsonSchema`. Returns nil when validation is disabled. Ash action validations still run separately.
+  Preview the generated validator. Returns nil when validation is disabled. Ash action validations still run separately.
 
       AshMongoDB.Validator.definition(Item)
   """
   @spec definition(Ash.Resource.t()) :: map() | nil
   def definition(r) do
+    schema = schema(r)
+    checks = checks(r)
+
+    if checks == [] do
+      schema
+    else
+      clauses =
+        for {name, opts} <- checks do
+          Keyword.validate!(opts, [:check, :message, :fields])
+          for field <- opts[:fields] || [], do: Document.field(r, field)
+          filter = Ash.Filter.parse!(r, Keyword.fetch!(opts, :check))
+
+          case AshMongoDB.Pipeline.expression(r, filter.expression) do
+            {[], value} -> %{"$expr" => %{"$eq" => [value, true]}}
+            _ -> raise ArgumentError, "check #{name} must be document-local"
+          end
+        end
+
+      %{"$and" => [schema || %{"$jsonSchema" => %{"bsonType" => "object"}} | clauses]}
+    end
+  end
+
+  @doc false
+  def checks(r) do
+    checks = Spark.Dsl.Extension.get_opt(r, [:mongodb], :check_constraints, [])
+
+    if Keyword.keys(checks) != Enum.uniq(Keyword.keys(checks)),
+      do: raise(ArgumentError, "duplicate check constraint")
+
+    checks
+  end
+
+  defp schema(r) do
     if Spark.Dsl.Extension.get_opt(r, [:mongodb], :validate_documents?, false) do
       attrs = Info.attributes(r)
       required = for a <- attrs, !a.allow_nil?, do: Document.field(r, a.name)

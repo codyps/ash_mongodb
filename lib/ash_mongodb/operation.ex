@@ -152,7 +152,22 @@ defmodule AshMongoDB.Operation do
   defp code_hint(_), do: nil
 
   defp validation(r, info) do
-    rules = get_in(info, ["details", "schemaRulesNotSatisfied"]) || []
+    clauses = get_in(info, ["details", "clausesNotSatisfied"]) || []
+    checks = AshMongoDB.Validator.checks(r)
+
+    failed =
+      Enum.find_value(clauses, fn
+        %{"index" => i} when i > 0 -> Enum.at(checks, i - 1)
+        _ -> nil
+      end)
+
+    details =
+      Enum.find_value(clauses, info && info["details"], fn
+        %{"index" => 0, "details" => details} -> details
+        _ -> nil
+      end)
+
+    rules = (details && details["schemaRulesNotSatisfied"]) || []
 
     names =
       for rule <- rules, prop <- rule["propertiesNotSatisfied"] || [], do: prop["propertyName"]
@@ -165,7 +180,10 @@ defmodule AshMongoDB.Operation do
           AshMongoDB.Document.field(r, a) in names,
           do: a.name
 
-    invalid(fields, code_hint(121))
+    case failed do
+      {name, opts} -> invalid(opts[:fields] || [], opts[:message] || "violates check #{name}")
+      nil -> invalid(fields, code_hint(121))
+    end
   end
 
   defp translate({:error, %Mongo.Error{code: 121, error_info: info}}, r), do: validation(r, info)

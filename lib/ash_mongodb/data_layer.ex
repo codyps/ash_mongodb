@@ -22,6 +22,7 @@ defmodule AshMongoDB.DataLayer do
   | `ttl` | Date attribute and expiry in seconds, for example `[expires_at: 0]`. |
   | `wildcard_indexes` | Map index names to attributes or `:all_fields`, for example `[metadata_keys: :metadata]`. |
   | `identity_collations` | Keyword list of identity names and collations. Use strength 1 or 2. |
+  | `check_constraints` | Named document-local Ash expressions. See `AshMongoDB.Validator`. |
   | `validate_documents?` | Include JSON Schema in generated migrations. Defaults to false. |
   | `track_updates?` | Attach update metadata. Defaults to true. |
   | `previous_values` | List of visible attributes whose prior values may appear in `AshMongoDB.WriteResult`. Defaults to none. |
@@ -53,6 +54,7 @@ defmodule AshMongoDB.DataLayer do
       document_upgrades: [type: {:list, {:list, {:map, :string, :any}}}, default: []],
       shard_key: [type: :keyword_list, default: []],
       track_updates?: [type: :boolean, default: true],
+      check_constraints: [type: :keyword_list, default: []],
       validate_documents?: [type: :boolean, default: false],
       identity_collations: [type: :keyword_list, default: []],
       prefer_transaction?: [type: :boolean, default: true],
