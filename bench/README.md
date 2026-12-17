@@ -85,6 +85,34 @@ The script creates a random collection, inserts a binary tree with arrays and re
 
 At width 32 the later run took 1.069 ms median for four graph levels, 1.721 ms for five-minute buckets and 0.661 ms for direct grouped sums. The authorized grouped report took 68.335 ms. It reads projected Ash records and sends authorized values to MongoDB for aggregation. Direct grouping skips that transfer and Ash action handling. Compare only within similar environments. These MongoDB-specific workloads are separate from the three-adapter benchmark.
 
+## Indexed standalone aggregates
+
+Run the same script against both versions with a disposable replica set.
+
+```sh
+ERL_FLAGS="+S 4" MIX_ENV=test AGGREGATES=1 ROWS=10000 WIDTH=2 SAMPLES=500 mix run bench/native.exs
+```
+
+The filter matches 1,000 rows using a compound index on `bucket` and `_id`.
+The first-value query sorts by ascending ID and returns the score. Each
+sample checks the result. These are standalone aggregates, separate from
+relationship `exists()` filters in the serial suite.
+
+The table gives the median of each percentile in microseconds across
+[three runs per revision](aggregate-runs.csv) on MongoDB 7.0.14. We alternated
+the order of each pair and used the same script on both revisions.
+
+| Operation | 933490a p50 | Optimized p50 | 933490a p95 | Optimized p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Count | 570 | 532 | 659 | 663 |
+| Exists | 560 | 341 | 748 | 365 |
+| First | 1,439 | 579 | 2,003 | 706 |
+
+The adapter removes a redundant always-true match. Independent first and
+exists aggregates stop after the first qualifying row. Groups shared with
+other aggregates still see every qualifying row. Count timings overlap
+between revisions, so these runs do not establish a consistent count speedup.
+
 ## Atlas search
 
 From the library root on a disposable Atlas Local database, run

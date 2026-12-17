@@ -5,7 +5,7 @@ set -euo pipefail
 out=$(realpath -m "${1:?Supply an unused output directory}")
 mkdir "$out"
 export SAMPLES=100 ROWS=1000 WIDTH=32
-unset CLIENTS TRACK_UPDATES LARGE_JOIN DEEP_JOIN PROPERTIES
+unset AGGREGATES CLIENTS TRACK_UPDATES LARGE_JOIN DEEP_JOIN PROPERTIES
 snapshot() {
   "$@" | tee /dev/stderr | sed -n '/^operation,/,$p'
 }

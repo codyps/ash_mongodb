@@ -77,6 +77,20 @@ defmodule NativeBench do
       {:five_minute_buckets, fn -> length(TimeSeries.run_trusted!(series)) end, ceil(rows / 5)}
     ]
 
+    checks =
+      if System.get_env("AGGREGATES") == "1" do
+        bucket = Ash.Query.filter(Row, bucket == 3)
+        first = {:lowest, :first, field: :score, query: [sort: [id: :asc]]}
+
+        [
+          {:count, fn -> Ash.count!(bucket) end, div(rows + 7, 10)},
+          {:exists, fn -> Ash.exists?(bucket) end, true},
+          {:first, fn -> Ash.aggregate!(bucket, first).lowest end, 3}
+        ]
+      else
+        checks
+      end
+
     for {name, fun, expected} <- checks do
       times =
         for i <- 1..(n + 5), reduce: [] do
@@ -113,6 +127,13 @@ items = for i <- 1..width, do: %{"value" => i, "last" => i == width}
 :ok = AshMongoDB.Schema.ensure_indexes(NativeBench.Row)
 
 try do
+  if System.get_env("AGGREGATES") == "1" do
+    :ok =
+      Mongo.create_indexes(NativeBench.Repo, collection, [
+        [name: "bucket_id", key: [bucket: 1, _id: 1]]
+      ])
+  end
+
   for batch <- Enum.chunk_every(1..rows, 100) do
     docs =
       for i <- batch,

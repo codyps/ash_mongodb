@@ -230,6 +230,40 @@ defmodule DataLayerTest do
     assert Ash.count!(Author) == 2
   end
 
+  test "only independent first and exists stop after one qualifying row" do
+    seed()
+    alias AshMongoDB.Pipeline
+
+    assert [] == Pipeline.filter(Author, %Ash.Filter{resource: Author, expression: true})
+    assert [%{"$match" => _}] = Pipeline.filter(Author, false)
+
+    for kind <- [:exists, :first] do
+      opts = if kind == :first, do: [field: :score], else: []
+      aggregate = Ash.Query.Aggregate.new!(Author, :result, kind, opts)
+
+      assert [%{"$group" => _}, %{"$limit" => 1} | _] =
+               Pipeline.group(Author, aggregate) |> Enum.reverse()
+    end
+
+    assert Ash.exists?(Ash.Query.filter(Author, score == 1))
+    refute Ash.exists?(Ash.Query.filter(Author, score > 3))
+
+    assert %{total: 2, any: true, lowest: 1} =
+             Ash.aggregate!(Author, [
+               {:total, :count},
+               {:any, :exists},
+               {:lowest, :first, field: :score, query: [sort: [score: :asc]]}
+             ])
+
+    query = Ash.Query.load(Author, [:has_posts, :post_count])
+    assert {:ok, stages} = AshMongoDB.pipeline(query)
+    assert [lookup] = for(%{"$lookup" => lookup} <- stages, do: lookup)
+    refute Enum.any?(lookup["pipeline"], &Map.has_key?(&1, "$limit"))
+
+    assert [%{post_count: 2, has_posts: true}] =
+             Ash.read!(Ash.Query.filter(query, name == "Alice"))
+  end
+
   test "aggregate defaults and sorted list" do
     seed()
 

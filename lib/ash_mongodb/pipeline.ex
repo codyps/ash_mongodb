@@ -74,7 +74,7 @@ defmodule AshMongoDB.Pipeline do
     aggs
     |> Enum.group_by(fn a ->
       if a.related? and !a.uniq? and a.kind not in [:custom, :list] do
-        {last, prefix} = List.pop_at(group(Info.related(r, a.relationship_path), a), -1)
+        {last, prefix} = List.pop_at(group(Info.related(r, a.relationship_path), a, :shared), -1)
 
         if match?(%{"$group" => %{"value" => _}}, last),
           do: {a.relationship_path, a.join_filters || %{}, prefix}
@@ -87,7 +87,7 @@ defmodule AshMongoDB.Pipeline do
         [
           {:shared, path, filters,
            Enum.map(members, fn a ->
-             {a, prefix, List.last(group(dest, a))["$group"]["value"]}
+             {a, prefix, List.last(group(dest, a, :shared))["$group"]["value"]}
            end)}
         ]
 
@@ -408,6 +408,7 @@ defmodule AshMongoDB.Pipeline do
   defp field_expr(r, f) when is_atom(f), do: {[], "$" <> Document.field(r, f)}
   defp field_expr(r, f), do: expr(r, f)
   def filter(_, nil), do: []
+  def filter(_, true), do: []
 
   def filter(r, %Ash.Filter{expression: e}), do: filter(r, e)
   # Filter on local attributes before materializing lookup arrays. Splitting is
@@ -1393,7 +1394,9 @@ defmodule AshMongoDB.Pipeline do
     end
   end
 
-  def group(r, a) do
+  def group(r, a), do: group(r, a, :single)
+
+  defp group(r, a, mode) do
     q = a.query || %{}
     p = filter(r, Map.get(q, :filter)) ++ sort(r, Map.get(q, :sort))
     {st, v} = if a.field, do: field_expr(r, a.field), else: {[], 1}
@@ -1420,7 +1423,11 @@ defmodule AshMongoDB.Pipeline do
           %{("$" <> to_string(kind)) => v}
       end
 
-    stages = p ++ st ++ skip_nil ++ distinct ++ [%{"$group" => %{"_id" => nil, "value" => op}}]
+    # A shared group can also count or sum the remaining rows.
+    limit = if mode == :single and a.kind in [:exists, :first], do: [%{"$limit" => 1}], else: []
+
+    stages =
+      p ++ st ++ skip_nil ++ distinct ++ limit ++ [%{"$group" => %{"_id" => nil, "value" => op}}]
 
     if a.uniq? and a.kind == :list do
       # Grouping on the value before $push loses the requested sort order.
