@@ -42,6 +42,15 @@ defmodule Bench.Model do
         default_accept(:*)
         defaults([:read, :create, :destroy])
 
+        read :cursor do
+          pagination(keyset?: true, required?: true)
+        end
+
+        update :adjust do
+          argument(:delta, :integer, allow_nil?: false)
+          change(atomic_update(:score, expr(unquote(Macro.var(:score, nil)) + ^arg(:delta))))
+        end
+
         update :bump do
           change(atomic_update(:score, expr(unquote(Macro.var(:score, nil)) + 1)))
         end
@@ -115,34 +124,74 @@ defmodule Bench do
     generator =
       StreamData.tuple(
         {StreamData.integer(0..9), StreamData.integer(0..n), StreamData.integer(1..25),
-         StreamData.integer(0..10), StreamData.member_of([:asc, :desc])}
+         StreamData.integer(0..10), StreamData.member_of([:asc, :desc]),
+         StreamData.member_of([:intersection, :union, :negation]), StreamData.integer(-100..100)}
       )
 
-    {:ok, _} =
-      StreamData.check_all(generator, [initial_seed: {43, 71, 52}, max_runs: runs], fn {bucket,
-                                                                                        minimum,
-                                                                                        limit,
-                                                                                        offset,
-                                                                                        dir} =
-                                                                                         input ->
-        results =
-          for r <- @resources do
-            q = Ash.Query.filter(r, bucket == ^bucket and score >= ^minimum)
+    case StreamData.check_all(generator, [initial_seed: {43, 71, 52}, max_runs: runs], fn input ->
+           results = Map.new(@resources, &{&1, compare_case(&1, n, input)})
 
-            rows =
-              q
-              |> Ash.Query.sort(id: dir)
-              |> Ash.Query.offset(offset)
-              |> Ash.Query.limit(limit)
-              |> Ash.Query.load(:double)
-              |> Ash.read!()
-
-            {Ash.count!(q), Enum.map(rows, &{&1.id, &1.double})}
-          end
-
-        if length(Enum.uniq(results)) == 1, do: {:ok, input}, else: {:error, {input, results}}
-      end)
+           if length(Enum.uniq(Map.values(results))) == 1,
+             do: {:ok, input},
+             else: {:error, {input, results}}
+         end) do
+      {:ok, _} -> :ok
+      {:error, failure} -> raise "adapter disagreement: #{inspect(failure, limit: :infinity)}"
+    end
   end
+
+  defp compare_case(r, n, {bucket, minimum, limit, offset, dir, shape, delta}) do
+    q =
+      case shape do
+        :intersection -> Ash.Query.filter(r, bucket == ^bucket and score >= ^minimum)
+        :union -> Ash.Query.filter(r, bucket == ^bucket or score < ^minimum)
+        :negation -> Ash.Query.filter(r, not (bucket == ^bucket or score < ^minimum))
+      end
+
+    stats =
+      Ash.aggregate!(q, [
+        {:rows, :count},
+        {:high, :max, field: :score},
+        {:low, :min, field: :score}
+      ])
+
+    sorted = Ash.Query.sort(q, bucket: dir, id: dir)
+
+    rows =
+      sorted
+      |> Ash.Query.offset(offset)
+      |> Ash.Query.limit(limit)
+      |> Ash.Query.load(:double)
+      |> Ash.read!()
+
+    first = Ash.read!(sorted, action: :cursor, page: [limit: limit])
+    pages = if first.more?, do: [first, Ash.page!(first, :next)], else: [first]
+
+    # Restore every generated change before the next case or shrink attempt.
+    start = minimum + 1
+    target = Ash.Query.filter(r, id >= ^start and id < ^start + ^limit)
+    opts = [strategy: :atomic, return_records?: true, return_errors?: true]
+
+    %{status: :success, records: changed} =
+      Ash.bulk_update!(target, :adjust, %{delta: delta}, opts)
+
+    writes =
+      try do
+        {scores(changed), scores(Ash.read!(target))}
+      after
+        %{status: :success} = Ash.bulk_update!(target, :adjust, %{delta: -delta}, opts)
+      end
+
+    expected = for id <- start..(start + limit - 1), id <= n, do: {id, id + delta}
+    {^expected, ^expected} = writes
+    restored = scores(Ash.read!(target))
+    true = Enum.all?(restored, fn {id, score} -> id == score end)
+
+    {stats, Enum.map(rows, &{&1.id, &1.double}),
+     Enum.map(pages, &{&1.more?, Enum.map(&1.results, fn row -> row.id end)}), writes}
+  end
+
+  defp scores(rows), do: Enum.sort(Enum.map(rows, &{&1.id, &1.score}))
 
   defp concurrent(r, op, clients, n) do
     inputs = for i <- 1..clients, do: Ash.get!(r, if(op == :contended, do: 1, else: i))
