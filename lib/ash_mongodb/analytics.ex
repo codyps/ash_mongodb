@@ -1,6 +1,6 @@
 defmodule AshMongoDB.Analytics do
   @moduledoc """
-  MongoDB reports over a bounded, authorized Ash projection. `run_trusted!/1`
+  MongoDB reports over authorized Ash queries. `run_trusted!/1`
   aggregates directly on a collection and bypasses action processing.
 
   See [reports](reports.html) for examples with multiple measures.
@@ -21,8 +21,9 @@ defmodule AshMongoDB.Analytics do
   @typedoc "Supported measure names. See `measure/5` for arguments."
   @type kind ::
           :count | :min | :max | :avg | :sum | :stddev | :top | :bottom | :median | :percentile
-  @typedoc "Read options forwarded to the authorized Ash query."
+  @typedoc "Execution strategy and read options for the authorized Ash query."
   @type options :: [
+          execution: :auto | :server | :projected,
           actor: term(),
           domain: module(),
           tenant: term(),
@@ -107,7 +108,10 @@ defmodule AshMongoDB.Analytics do
   end
 
   @doc """
-  Run a bounded report through an authorized Ash read, returning maps. Raises above 10,000 authorized rows or a 12 MiB encoded pipeline. Restrict the source query before grouping.
+  Run an authorized report, returning maps. Eligible queries run as Ash aggregates.
+  Reads requiring record-level processing use an authorized projection limited to
+  10,000 rows and a 12 MiB encoded pipeline. Use `execution: :projected` to
+  force that path, or `execution: :server` to require server-side grouping.
 
       AshMongoDB.Analytics.run!(report, actor: actor)
   """
@@ -173,7 +177,98 @@ defmodule AshMongoDB.Analytics do
   end
 
   defp authorized(q, fields, stages, opts) do
+    r = q.resource
+    {mode, opts} = Keyword.pop(opts, :execution, :auto)
     opts = Keyword.validate!(opts, [:actor, :tenant, :domain, :timeout, :context])
+
+    unless mode in [:auto, :server, :projected],
+      do: raise(ArgumentError, "invalid report execution mode")
+
+    cond do
+      mode != :projected and server_safe?(q, fields, opts) ->
+        # Route the original query through Ash's standalone aggregate authorization.
+        # Only the result stages are supplied here. Ash owns the input query.
+        # Projected reads turn absent fields into nil. Keep one null group
+        # when legacy documents mix missing keys and explicit BSON null.
+        projection =
+          Map.new(fields, fn field ->
+            key = Document.field(r, field)
+            {key, %{"$ifNull" => ["$" <> key, nil]}}
+          end)
+
+        project = if fields == [], do: [], else: [%{"$project" => projection}]
+
+        run = fn compiled, input ->
+          DataLayer.fetch(r, input ++ project ++ stages, compiled)
+        end
+
+        aggregate = {:report, :custom, type: :map, implementation: {__MODULE__, run}}
+        Ash.aggregate!(q, aggregate, [authorize?: true] ++ opts).report
+
+      mode == :server ->
+        raise ArgumentError, "this report requires an authorized record projection"
+
+      true ->
+        projected(q, fields, stages, opts)
+    end
+  end
+
+  # Standalone aggregates do not run read callbacks or redact returned fields.
+  # Fall back before dispatch, never retry a failed authorization as another read.
+  defp server_safe?(q, fields, opts) do
+    r = q.resource
+    action = q.action || Info.primary_action!(r, :read)
+    domain = opts[:domain] || q.domain || Info.domain(r)
+
+    Info.data_layer(r) == DataLayer and q.valid? and is_nil(q.lock) and is_nil(q.page) and
+      is_nil(q.timeout) and
+      is_nil(opts[:timeout]) and is_nil(opts[:context]) and
+      q.load == [] and q.combination_of == [] and q.calculations == %{} and q.aggregates == %{} and
+      q.before_action == [] and q.after_action == [] and q.authorize_results == [] and
+      q.before_transaction == [] and q.after_transaction == [] and q.around_transaction == [] and
+      is_nil(action.manual) and is_nil(action.modify_query) and !action.transaction? and
+      !action.get? and action.preparations == [] and
+      not match?(%{required?: true}, action.pagination) and
+      Enum.all?(
+        Info.preparations(r),
+        &match?(%{preparation: {AshMongoDB.PrepareAggregate, _}}, &1)
+      ) and
+      safe_policies?(r, domain) and
+      Enum.all?(fields, fn field ->
+        attr = Info.attribute(r, field)
+
+        attr.type in [
+          Ash.Type.Integer,
+          Ash.Type.Float,
+          Ash.Type.String,
+          Ash.Type.Boolean,
+          Ash.Type.UUID,
+          Ash.Type.UUIDv7,
+          Ash.Type.Decimal,
+          Ash.Type.UtcDatetimeUsec,
+          Ash.Type.UtcDatetime,
+          Ash.Type.Date,
+          Ash.Type.NaiveDatetime,
+          AshMongoDB.ObjectId
+        ]
+      end)
+  end
+
+  defp safe_policies?(r, domain) do
+    case Info.authorizers(r) do
+      [] ->
+        true
+
+      [Ash.Policy.Authorizer] ->
+        Ash.Policy.Info.field_policies(r) == [] and
+          Enum.all?(Ash.Policy.Info.policies(domain, r), &(&1.access_type in [:strict, :filter]))
+
+      _ ->
+        false
+    end
+  end
+
+  defp projected(q, fields, stages, opts) do
     r = q.resource
     q = if opts[:tenant], do: Ash.Query.set_tenant(q, opts[:tenant]), else: q
 

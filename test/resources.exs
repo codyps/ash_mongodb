@@ -14,6 +14,7 @@ defmodule TestDomain do
     resource(ScopedItem)
     resource(ArchivedAuthor)
     resource(AuditItem)
+    resource(ReportItem)
     resource(Measurement)
     resource(VersionedPrice)
     resource(CatalogItem)
@@ -905,5 +906,34 @@ defmodule Asset do
   actions do
     default_accept(:*)
     defaults([:read, :create, :update, :destroy])
+  end
+end
+
+defmodule ReportItem do
+  use Ash.Resource,
+    domain: TestDomain,
+    data_layer: AshMongoDB.DataLayer,
+    authorizers: [Ash.Policy.Authorizer]
+
+  mongodb do
+    repo(TestRepo)
+    collection("report_items")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:owner, :integer, public?: true)
+    attribute(:amount, :integer, public?: true, source: :stored)
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:create, :read])
+  end
+
+  policies do
+    policy action_type(:read) do
+      authorize_if(expr(owner == ^actor(:id)))
+    end
   end
 end

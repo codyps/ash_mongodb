@@ -474,6 +474,14 @@ defmodule AshMongoDB.DataLayer do
     end)
   end
 
+  # Grouped reports can return multiple documents, unlike a scalar accumulator.
+  defp aggregate_results(_src, q, p, [
+         %{kind: :custom, name: :report, implementation: {AshMongoDB.Analytics, run}}
+       ])
+       when is_function(run, 2) do
+    with {:ok, rows} <- run.(q, p), do: {:ok, %{report: rows}}
+  end
+
   # A single group can stream its input and use indexes without a facet wrapper.
   defp aggregate_results(src, q, p, [a]) do
     with {:ok, docs} <- fetch(src, p ++ Pipeline.group(q.resource, a), q) do

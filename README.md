@@ -558,7 +558,26 @@ Reports return maps. Measures include count (the default), sum, avg, min, max, p
 
 Time series downsample in UTC and omit missing timestamps. Fill missing intervals between each group's first and last bucket with `:linear`, `:locf` (carry forward) or `:zero`. Bound the time range before densifying. Use `TimeSeries.time_weighted/1` after `average/2` to integrate bucket averages using trapezoids divided by elapsed time. A single observation has no elapsed interval and returns nil. Retention is configured separately through TTL or time-series collection expiry.
 
-**Execution modes.** The default performs an authorized Ash read of the report attributes and passes those projected values as literal documents to a MongoDB aggregation. It rejects inaccessible fields, more than 10,000 input records or a pipeline exceeding 12 MiB. Bound large inputs with filters. For large trusted jobs, `Analytics.run_trusted!/1` or `TimeSeries.run_trusted!/1` executes directly against the collection without an Ash action, preparations or authorization. It rejects resources with authorizers or attribute tenancy. Both modes honor query limits before grouping. Use public, non-sensitive attributes.
+### Choosing how a report runs
+
+`Analytics.run!(report, actor: actor)` defaults to `execution: :auto`.
+For eligible queries Ash authorizes a standalone aggregate and MongoDB groups
+the filtered rows before returning results. This path supports ordinary scalar
+attributes and filter-based row policies. Query limits apply before grouping.
+
+Use `execution: :server` to require this path. It raises if the query needs
+record processing. Field policies, read hooks, manual reads, custom authorizers,
+loaded relationships and nonstandard types use the projected path in automatic
+mode. An authorization failure propagates without retrying in another mode.
+
+`execution: :projected` explicitly selects the original authorized read.
+It rejects unavailable fields, more than 10,000 input rows or an encoded
+pipeline over 12 MiB. Server execution avoids these transfer limits.
+Bound the source query and the number of output groups for large reports.
+
+`Analytics.run_trusted!/1` and `TimeSeries.run_trusted!/1` skip Ash actions,
+preparations and authorization. Reserve these for trusted jobs on resources
+without authorizers or attribute tenancy.
 
 ## Advanced search
 

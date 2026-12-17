@@ -151,4 +151,85 @@ defmodule AnalyticsTest do
       Analytics.facets!(a: Analytics.new(Inventory), b: Analytics.new(Author))
     end
   end
+
+  test "server reports preserve actor filters, aliases, sorting, offsets and limits" do
+    for {owner, amount} <- [{1, 1}, {1, 2}, {1, 3}, {2, 99}] do
+      Ash.create!(ReportItem, %{owner: owner, amount: amount}, authorize?: false)
+    end
+
+    q =
+      ReportItem
+      |> Ash.Query.filter(amount > 0)
+      |> Ash.Query.sort(amount: :desc)
+      |> Ash.Query.offset(1)
+      |> Ash.Query.limit(1)
+
+    report = Analytics.measure(q, :sum, :sum, :amount)
+
+    for mode <- [:auto, :server, :projected] do
+      assert [%{sum: 2}] = Analytics.run!(report, actor: %{id: 1}, execution: mode)
+      assert [] = Analytics.run!(report, actor: %{id: 2}, execution: mode)
+    end
+
+    assert %{amounts: [%{sum: 99}], counts: [%{count: 1}]} =
+             Analytics.facets!(
+               [
+                 amounts: Analytics.measure(ReportItem, :sum, :sum, :amount),
+                 counts: Analytics.new(ReportItem)
+               ],
+               actor: %{id: 2},
+               execution: :server
+             )
+  end
+
+  test "both tenancy strategies constrain reports before grouping" do
+    for resource <- [ScopedItem, TenantItem] do
+      for t <- ["first", "second"], do: Ash.create!(resource, %{name: t}, tenant: t)
+      report = Analytics.group_by(resource, :name)
+
+      assert [%{name: "first", count: 1}] =
+               Analytics.run!(report, tenant: "first", execution: :server)
+
+      assert [%{name: "second", count: 1}] =
+               Analytics.run!(report, tenant: "second", execution: :projected)
+    end
+  end
+
+  test "read hooks and field policies require projection even if server execution is requested" do
+    q = Ash.Query.after_action(Inventory, fn _q, rows -> {:ok, Enum.take(rows, 1)} end)
+    assert [%{count: 1}] = Analytics.run!(q)
+
+    for source <- [q, Analytics.group_by(AuditItem, :guarded)] do
+      assert_raise ArgumentError, ~r/requires an authorized/, fn ->
+        Analytics.run!(source, execution: :server)
+      end
+    end
+
+    assert_raise ArgumentError, fn -> Analytics.run!(Inventory, execution: :invalid) end
+  end
+
+  test "absent and null group keys agree with projected reads" do
+    docs = [%{"_id" => Ash.UUID.generate()}, %{"_id" => Ash.UUID.generate(), "label" => nil}]
+
+    {:ok, _} =
+      Mongo.insert_many(TestRepo, "inventory", docs, AshMongoDB.Sandbox.options(TestRepo))
+
+    report = Analytics.group_by(Inventory, :label)
+    server = Analytics.run!(report, execution: :server)
+    assert Enum.sort(server) == Enum.sort(Analytics.run!(report, execution: :projected))
+    assert %{label: nil, count: 2} in server
+  end
+
+  test "server grouping handles more rows than the projection cap" do
+    docs = for i <- 1..10001, do: %{"_id" => Ash.UUID.generate(), "zone" => i}
+
+    {:ok, _} =
+      Mongo.insert_many(TestRepo, "inventory", docs, AshMongoDB.Sandbox.options(TestRepo))
+
+    assert [%{count: 10005}] = Analytics.run!(Inventory)
+
+    assert_raise ArgumentError, ~r/10,000/, fn ->
+      Analytics.run!(Inventory, execution: :projected)
+    end
+  end
 end
