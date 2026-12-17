@@ -46,6 +46,31 @@ Additions are automatic. To replace or remove indexes, run `mix ash_mongodb.gene
 
 Rollback reverses the latest applied snapshot for one resource and preserves indexes that predate that migration. Schema runs take a collection lock. Avoid concurrent changes outside this adapter. MongoDB index changes and history writes are separate operations. If interrupted, inspect live indexes before retrying. An index created before a failed history write may be treated as pre-existing on retry. Status compares applied snapshots with live validators and managed index signatures. Missing indexes are reported even when they predate migration history.
 
+### Preview a deployment or rollback
+
+```bash
+mix ash_mongodb.migrate --resource MyApp.Post --dry-run
+mix ash_mongodb.rollback --resource MyApp.Post --dry-run
+```
+
+```elixir
+plan = AshMongoDB.Migrations.run(MyApp.Post, :up, dry_run: true)
+Enum.filter(plan.steps, &(&1.destructive? or &1.conflicts != []))
+```
+
+The preview reads history and live definitions without acquiring the migration
+lock or writing to MongoDB. Later steps assume earlier steps succeed. Review
+`drop`, `replace`, validator changes and `conflicts` before deployment.
+`requires_allow_drop?` indicates when the forward migration needs explicit
+permission. The server checks `verify_existing` definitions during execution.
+
+Use `stats` from [collStats](https://www.mongodb.com/docs/manual/reference/command/collStats/)
+to gauge the documents and data bytes a build may scan. `totalIndexSize` is current
+index storage in bytes. These live measurements can be unavailable or change
+before execution. They do not predict build time or additional disk space.
+Check for duplicates before unique builds and review [TTL indexes](https://www.mongodb.com/docs/manual/core/index-ttl/)
+because they can expire existing documents.
+
 ### Direct provisioning and data migrations
 
 Run index provisioning explicitly, outside a transaction. The helper creates unique indexes for attribute identities, including nil-distinct keys and simple equality predicates. It accepts additional driver index definitions. It never drops or replaces indexes. More complex partial predicates require custom index provisioning.

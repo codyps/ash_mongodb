@@ -14,6 +14,28 @@ defmodule AshMongoDB.Migrations do
           drift: [String.t() | :validator]
         }
 
+  @typedoc "Proposed changes. Existing definitions still require server verification during execution."
+  @type step :: %{
+          version: pos_integer(),
+          create: [String.t()],
+          drop: [String.t()],
+          replace: [String.t()],
+          verify_existing: [String.t()],
+          unique_builds: [String.t()],
+          ttl_builds: [String.t()],
+          validator: :unchanged | :remove | :replace | :add,
+          destructive?: boolean(),
+          requires_allow_drop?: boolean(),
+          conflicts: [String.t()]
+        }
+  @typedoc "Read-only preview with current document count and data and index sizes in bytes when available."
+  @type preview :: %{
+          direction: :up | :down,
+          collection: String.t(),
+          stats: :unknown | :absent | %{optional(String.t()) => number()},
+          steps: [step()]
+        }
+
   alias AshMongoDB.{Connection, DataLayer, Schema, Validator}
   @history "__ash_index_migrations"
 
@@ -94,10 +116,13 @@ defmodule AshMongoDB.Migrations do
   @doc """
   Inspect drift, apply pending snapshots or undo the latest version. Pass `:path` for a custom snapshot directory and `:tenant` for context tenancy. Run outside transactions.
 
+  Use `dry_run: true` to preview builds and destructive changes without taking a lock or applying snapshots.
+
       AshMongoDB.Migrations.run(Item, :status)
+      AshMongoDB.Migrations.run(Item, :up, dry_run: true)
   """
   @spec run(Ash.Resource.t(), :up | :down | :status, keyword()) ::
-          status() | {:applied | :rolled_back, non_neg_integer()} | :unchanged
+          preview() | status() | {:applied | :rolled_back, non_neg_integer()} | :unchanged
   def run(r, action, opts \\ []) when action in [:up, :down, :status] do
     if Mongo.get_session([]),
       do: raise(ArgumentError, "index migrations cannot run in transactions")
@@ -105,7 +130,10 @@ defmodule AshMongoDB.Migrations do
     repo = Connection.repo(r)
     driver = Connection.options(r, Map.new(opts))
 
-    if action == :status,
+    unless opts[:dry_run] in [nil, true, false],
+      do: raise(ArgumentError, "dry_run must be a boolean")
+
+    if action == :status or opts[:dry_run] == true,
       do: execute(r, action, opts, repo, driver),
       else: with_lock(r, opts, fn -> execute(r, action, opts, repo, driver) end)
   end
@@ -206,8 +234,11 @@ defmodule AshMongoDB.Migrations do
     pending = Enum.drop(files, length(applied))
     plans = Enum.zip([%{indexes: []} | files], files)
 
-    case action do
-      :status ->
+    case {action, opts[:dry_run]} do
+      {direction, true} when direction in [:up, :down] ->
+        preview(direction, r, repo, driver, plans, applied)
+
+      {:status, _} ->
         coll = DataLayer.source(r)
         current = live(repo, coll, driver)
         expected = Enum.at(files, length(applied) - 1) || %{}
@@ -221,26 +252,20 @@ defmodule AshMongoDB.Migrations do
                 (Map.has_key?(owned, name) and owned[name] != current[name]),
               do: name
 
-        info =
-          Mongo.command!(repo, [listCollections: 1, filter: %{name: coll}], driver)["cursor"][
-            "firstBatch"
-          ]
-          |> List.first()
-
-        validator = get_in(info, ["options", "validator"]) || %{}
+        options = Validator.collection_options(repo, coll, driver) || %{}
+        validator = options["validator"] || %{}
 
         drift =
           if validator != (expected[:validator] || %{}), do: [:validator | drift], else: drift
 
         %{applied: length(applied), pending: length(pending), drift: drift}
 
-      :up ->
+      {:up, _} ->
         steps = Enum.drop(plans, length(applied))
 
         if !opts[:allow_drop] and
              Enum.any?(steps, fn {old, file} ->
-               old.indexes -- file.indexes != [] or
-                 (not is_nil(old[:validator]) and is_nil(file[:validator]))
+               requires_drop?(old, file)
              end),
            do: raise(ArgumentError, "pending index removals require --allow-drop")
 
@@ -257,7 +282,7 @@ defmodule AshMongoDB.Migrations do
 
         {:applied, length(pending)}
 
-      :down ->
+      {:down, _} ->
         case List.last(applied) do
           nil ->
             :unchanged
@@ -274,6 +299,110 @@ defmodule AshMongoDB.Migrations do
               fn -> down(repo, driver, entry, old.indexes, file) end
             )
         end
+    end
+  end
+
+  defp requires_drop?(old, file) do
+    old.indexes -- file.indexes != [] or
+      (not is_nil(old[:validator]) and is_nil(file[:validator]))
+  end
+
+  defp preview(direction, r, repo, driver, plans, applied) do
+    collection = DataLayer.source(r)
+
+    {steps, owned} =
+      case direction do
+        :up ->
+          {Enum.drop(plans, length(applied)), signatures(applied)}
+
+        :down ->
+          {Enum.take(plans, length(applied)) |> Enum.take(-1), signatures(Enum.take(applied, -1))}
+      end
+
+    current = live(repo, collection, driver)
+    options = Validator.collection_options(repo, collection, driver) || %{}
+
+    {reports, _} =
+      Enum.map_reduce(steps, {current, owned, options}, fn {old, file},
+                                                           {current, owned, options} ->
+        {from, to, remove, add} =
+          case direction do
+            :up -> {old, file, old.indexes -- file.indexes, file.indexes}
+            :down -> {file, old, rollback_indexes(file, owned), old.indexes -- file.indexes}
+          end
+
+        drop = Enum.map(remove, & &1[:name])
+        remaining = Map.drop(current, drop)
+        {existing, builds} = Enum.split_with(add, &Map.has_key?(remaining, &1[:name]))
+        created = Map.new(builds, &{&1[:name], :planned})
+
+        conflicts =
+          for name <- drop, reason = drop_error(current, owned, name), reason, do: reason
+
+        validator =
+          cond do
+            from[:validator] == to[:validator] -> :unchanged
+            is_nil(to[:validator]) -> :remove
+            is_nil(from[:validator]) -> :add
+            true -> :replace
+          end
+
+        conflicts =
+          if validator != :unchanged and !Validator.matches?(options, from[:validator]),
+            do: ["unmanaged or changed collection validator" | conflicts],
+            else: conflicts
+
+        options =
+          if validator == :unchanged, do: options, else: %{"validator" => to[:validator] || %{}}
+
+        ttl = for spec <- builds, spec[:expireAfterSeconds] != nil, do: spec[:name]
+
+        report = %{
+          version: file.version,
+          create: Enum.map(builds, & &1[:name]),
+          drop: drop,
+          replace: Enum.filter(drop, &Map.has_key?(created, &1)),
+          verify_existing: Enum.map(existing, & &1[:name]),
+          unique_builds: for(spec <- builds, spec[:unique], do: spec[:name]),
+          ttl_builds: ttl,
+          validator: validator,
+          conflicts: conflicts,
+          destructive?: drop != [] or validator in [:remove, :replace] or ttl != [],
+          requires_allow_drop?: direction == :up and requires_drop?(old, file)
+        }
+
+        {report, {Map.merge(remaining, created), Map.merge(owned, created), options}}
+      end)
+
+    %{
+      direction: direction,
+      collection: collection,
+      steps: reports,
+      stats: stats(repo, collection, driver)
+    }
+  end
+
+  defp stats(repo, collection, driver) do
+    case Mongo.command(repo, [collStats: collection], driver) do
+      {:ok, stats} -> Map.take(stats, ["count", "size", "totalIndexSize"])
+      {:error, %Mongo.Error{code: 26}} -> :absent
+      {:error, _} -> :unknown
+    end
+  end
+
+  defp rollback_indexes(file, owned),
+    do: Enum.filter(file.indexes, &Map.has_key?(owned, &1[:name]))
+
+  defp drop_error(current, owned, name) do
+    cond do
+      name in [nil, "*", "_id_"] or !Map.has_key?(owned, name) ->
+        "refusing to drop unmanaged index #{name}"
+
+      current[name] != owned[name] ->
+        "index #{name} changed since migration"
+
+      true ->
+        nil
     end
   end
 
@@ -313,7 +442,7 @@ defmodule AshMongoDB.Migrations do
 
   defp down(repo, opts, entry, previous, file) do
     owned = signatures([entry])
-    removed = Enum.filter(file.indexes, &Map.has_key?(owned, &1[:name]))
+    removed = rollback_indexes(file, owned)
     change(repo, file.collection, opts, removed, previous -- file.indexes, owned)
     {:ok, _} = Mongo.delete_one(repo, @history, %{"_id" => entry["_id"]}, opts)
     {:rolled_back, entry["version"]}
@@ -328,11 +457,7 @@ defmodule AshMongoDB.Migrations do
     for spec <- remove do
       name = spec[:name]
 
-      unless name not in [nil, "*", "_id_"] and Map.has_key?(owned, name),
-        do: raise(ArgumentError, "refusing to drop unmanaged index #{name}")
-
-      unless current[name] == owned[name],
-        do: raise(ArgumentError, "index #{name} changed since migration")
+      if reason = drop_error(current, owned, name), do: raise(ArgumentError, reason)
 
       :ok = Mongo.create_indexes(repo, coll, [spec], opts)
     end

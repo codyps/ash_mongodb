@@ -36,8 +36,9 @@ defmodule AshMongoDB.MigrationTask do
         |> Enum.uniq()
       end
 
-    if action != :generate && (opts[:check] || opts[:dry_run]),
-      do: Mix.raise("Use ash_mongodb.status to preview pending migrations")
+    if (action != :generate && opts[:check]) ||
+         (action not in [:generate, :up, :down] && opts[:dry_run]),
+       do: Mix.raise("Use ash_mongodb.status to preview pending migrations")
 
     if action == :down && !opts[:resource], do: Mix.raise("Specify --resource for rollback")
     selected = Enum.filter(resources, &(Ash.Resource.Info.data_layer(&1) == DataLayer))
@@ -64,9 +65,17 @@ defmodule AshMongoDB.MigrationTask do
         end
 
       case result do
-        {:preview, source} -> Mix.shell().info(source)
-        {:pending, path} -> Mix.raise("Missing migration #{path}")
-        other -> Mix.shell().info("#{inspect(r)} #{inspect(other)}")
+        %{steps: _} = plan ->
+          Mix.shell().info("#{inspect(r)} #{inspect(plan, pretty: true, limit: :infinity)}")
+
+        {:preview, source} ->
+          Mix.shell().info(source)
+
+        {:pending, path} ->
+          Mix.raise("Missing migration #{path}")
+
+        other ->
+          Mix.shell().info("#{inspect(r)} #{inspect(other)}")
       end
     end
   end
@@ -87,6 +96,7 @@ defmodule Mix.Tasks.AshMongodb.Migrate do
   @moduledoc """
   Apply pending snapshots. Review index removals before passing `--allow-drop`.
 
+      mix ash_mongodb.migrate --resource MyApp.Item --dry-run
       mix ash_mongodb.migrate --resource MyApp.Item
   """
   use Mix.Task
@@ -109,6 +119,7 @@ defmodule Mix.Tasks.AshMongodb.Rollback do
   @moduledoc """
   Undo the latest applied snapshot for one resource.
 
+      mix ash_mongodb.rollback --resource MyApp.Item --dry-run
       mix ash_mongodb.rollback --resource MyApp.Item
   """
   use Mix.Task

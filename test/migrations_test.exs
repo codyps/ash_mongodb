@@ -8,6 +8,30 @@ defmodule MigrationsTest do
     %{opts: [path: dir]}
   end
 
+  test "preview is lock-free and rollback only drops owned indexes", %{opts: opts} do
+    {:created, _} = Migrations.generate(Author, opts)
+    preview = [dry_run: true] ++ opts
+
+    assert %{
+             steps: [
+               %{create: ["unique_name"], unique_builds: ["unique_name"], destructive?: false}
+             ]
+           } = Migrations.run(Author, :up, preview)
+
+    assert [] == Enum.to_list(Mongo.show_collections(TestRepo, Sandbox.options(TestRepo)))
+    Ash.create!(Author, %{name: "one"})
+    assert %{stats: %{"count" => 1, "size" => bytes}} = Migrations.run(Author, :up, preview)
+    assert bytes > 0
+    :ok = Schema.ensure_indexes(Author)
+
+    assert %{steps: [%{create: [], verify_existing: ["unique_name"]}]} =
+             Migrations.run(Author, :up, preview)
+
+    assert {:applied, 1} = Migrations.run(Author, :up, opts)
+    assert %{steps: [%{drop: []}]} = Migrations.run(Author, :down, preview)
+    assert %{applied: 1} = Migrations.run(Author, :status, opts)
+  end
+
   test "generate, check, apply and reverse a custom compound index", %{opts: opts} do
     assert {:pending, path} = Migrations.generate(Post, [check: true] ++ opts)
     assert {:preview, code} = Migrations.generate(Post, [dry_run: true] ++ opts)
@@ -65,7 +89,11 @@ defmodule MigrationsTest do
 
     AshMongoDB.DataLayer.codegen(args ++ ["--name", "initial"])
     AshMongoDB.DataLayer.codegen(args ++ ["--check"])
+    AshMongoDB.DataLayer.migrate(args ++ ["--dry-run"])
+    assert %{applied: 0} = Migrations.run(Author, :status, path: dir)
     AshMongoDB.DataLayer.setup(args)
+    AshMongoDB.DataLayer.rollback(args ++ ["--dry-run"])
+    assert %{applied: 1} = Migrations.run(Author, :status, path: dir)
     Mix.Tasks.AshMongodb.Status.run(args)
     AshMongoDB.DataLayer.rollback(args)
 
@@ -80,6 +108,10 @@ defmodule MigrationsTest do
     db = Sandbox.options(TestRepo)
     :ok = Mongo.drop_index(TestRepo, "authors", "unique_name", db)
     :ok = Mongo.create_indexes(TestRepo, "authors", [[name: "unique_name", key: [score: 1]]], db)
+
+    assert %{steps: [%{conflicts: ["index unique_name changed since migration"]}]} =
+             Migrations.run(Author, :down, [dry_run: true] ++ opts)
+
     assert_raise ArgumentError, ~r/changed since/, fn -> Migrations.run(Author, :down, opts) end
   end
 
@@ -107,6 +139,20 @@ defmodule MigrationsTest do
     assert_raise ArgumentError, ~r/allow-drop/, fn -> Migrations.generate(Post, opts) end
     flags = [allow_drop: true] ++ opts
     assert {:created, _} = Migrations.generate(Post, flags)
+
+    assert %{
+             steps: [
+               %{create: ["by_author", "old"]},
+               %{
+                 replace: ["by_author"],
+                 drop: ["by_author", "old"],
+                 destructive?: true,
+                 requires_allow_drop?: true,
+                 conflicts: []
+               }
+             ]
+           } = Migrations.run(Post, :up, [dry_run: true] ++ opts)
+
     assert_raise ArgumentError, ~r/allow-drop/, fn -> Migrations.run(Post, :up, opts) end
     assert %{applied: 0} = Migrations.run(Post, :status, opts)
     assert {:applied, 2} = Migrations.run(Post, :up, flags)

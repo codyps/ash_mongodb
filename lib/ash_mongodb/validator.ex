@@ -153,19 +153,32 @@ defmodule AshMongoDB.Validator do
 
   # Never silently take ownership of a validator managed outside these snapshots.
   @doc false
+  def collection_options(repo, collection, opts) do
+    response = Mongo.command!(repo, [listCollections: 1, filter: %{name: collection}], opts)
+
+    case List.first(response["cursor"]["firstBatch"]) do
+      nil -> nil
+      info -> info["options"] || %{}
+    end
+  end
+
+  @doc false
+  def matches?(options, old) do
+    Map.get(options, "validator", %{}) == (old || %{}) and
+      Map.get(options, "validationAction", "error") == "error" and
+      Map.get(options, "validationLevel", "strict") == "strict"
+  end
+
+  @doc false
   def transition(repo, collection, opts, old, new, fun) do
     if old == new do
       fun.()
     else
-      response = Mongo.command!(repo, [listCollections: 1, filter: %{name: collection}], opts)
-      existing = List.first(response["cursor"]["firstBatch"])
-      options = (existing && existing["options"]) || %{}
+      options = collection_options(repo, collection, opts)
+      existing = options != nil
 
-      unless Map.get(options, "validator", %{}) == (old || %{}) and
-               Map.get(options, "validationAction", "error") == "error" and
-               Map.get(options, "validationLevel", "strict") == "strict",
-             do:
-               raise(ArgumentError, "unmanaged or changed collection validator on #{collection}")
+      unless matches?(options || %{}, old),
+        do: raise(ArgumentError, "unmanaged or changed collection validator on #{collection}")
 
       command = if existing, do: [collMod: collection], else: [create: collection]
       Mongo.command!(repo, command ++ [validator: new || %{}], opts)
