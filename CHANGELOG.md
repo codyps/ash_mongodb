@@ -1,0 +1,43 @@
+# Changelog
+
+## 0.3.0
+
+### Upgrading from 0.2.1
+
+Change the dependency to `{:ash_mongodb, "~> 0.3.0"}` and run
+`mix deps.update ash_mongodb`. No data migration is required. Review
+compound indexes for frequently paginated queries. The supported Ash
+dependency remains `~> 3.42.1`.
+
+### Queries and reporting
+
+- Compound keyset cursors and eligible scalar comparisons now use native
+  MongoDB predicates. The query guide shows how to match a compound index
+  to the requested order.
+- Plain counts and existence checks skip unnecessary attribute sorting.
+  Compatible standalone statistics share a single group. Independent
+  first and exists aggregates can stop at the first qualifying row.
+- Eligible authorized reports run in MongoDB through Ash aggregate
+  authorization. Use `execution: :projected` to request the previous
+  projected-read path or `execution: :server` to require server execution.
+  Automatic mode retains the projected fallback for field policies, read
+  callbacks and other queries requiring record checks.
+- Multi-hop existence filters can stop at a matching descendant. Simple
+  recursive reads project selected fields directly from graph nodes.
+
+### Writes
+
+- Exact integer increments and decrements can return tracked outcomes in
+  one command. Literal upserts avoid redundant BSON conversions.
+- Returning bulk updates reuse the original documents for eligible small
+  batches. Larger cursors retain IDs and changed fields. Joined updates
+  freeze assignments before writing and can reload originals in chunks.
+  Temporal and integrity checks may still need full original documents.
+
+### Verification
+
+- Expanded the cross-adapter test generator to exercise filters, aggregates,
+  pagination and atomic changes against AshPostgres and ETS.
+- Added MongoDB 8 integration coverage alongside MongoDB 7 and a CI job
+  resolving the latest compatible Ash dependency.
+- Added [repeatable benchmarks and raw results](https://github.com/codyps/ash_mongodb/tree/v0.3.0/bench).

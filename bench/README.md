@@ -158,6 +158,35 @@ The comparator takes the median of each metric across the base directory
 and its `run-*` directories. CI checks results and the comparison tool.
 Timing thresholds are opt-in because shared runners vary.
 
+## v0.3.0 release results
+
+The [v0.3.0 snapshot](0.3.0/) uses the same host, database versions,
+1,000-row fixtures and timing settings as the [v0.2.1 snapshot](0.2.1/).
+Each cell is the median of three p50 values in microseconds. The Postgres
+and ETS columns use the release runs. A dash indicates an unmeasured case.
+
+| Workload | MongoDB 0.2.1 | MongoDB 0.3.0 | AshPostgres | Ash ETS |
+| --- | ---: | ---: | ---: | ---: |
+| Get | 508 | 483 | 201 | 1,288 |
+| Page | 1,012 | 902 | 359 | 1,412 |
+| Count | 559 | 498 | 208 | 1,271 |
+| One-hop exists | 1,473 | 1,644 | 612 | 15,815 |
+| Two-hop exists | 1,271 | 1,266 | 439 | — |
+| Upsert | 1,524 | 1,474 | 755 | 1,294 |
+| Tracked increment | 2,044 | 1,618 | 820 | 1,387 |
+| Create 25 | 3,131 | 3,158 | 1,102 | 380 |
+| Update 25 | 2,926 | 2,708 | 997 | 6,582 |
+| Destroy 25 | 2,501 | 2,283 | 914 | 3,604 |
+| Authorized grouping | 66,839 | 856 | — | — |
+
+Four clients incrementing one record reached 510 effective operations per
+second on MongoDB, up from 316. Postgres reached 1,881 and ETS reached
+2,625. MongoDB and Postgres retained all 1,200 increments across the three
+runs. ETS missed 17. One-hop exists p50 increased 11.6% and upsert p95
+increased 14.2%. Reproduce the comparison, including slower results, with
+`python3 bench/compare.py bench/0.2.1 bench/0.3.0`. The generated correctness
+checks before the timing loop were expanded for this release.
+
 ## v0.2.1 versus dd6f27b
 
 These are medians of three runs on the same host. Values are serial p50

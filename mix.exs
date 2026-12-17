@@ -1,7 +1,7 @@
 defmodule AshMongoDB.MixProject do
   use Mix.Project
 
-  @version "0.2.1"
+  @version "0.3.0"
   @source_url "https://github.com/codyps/ash_mongodb"
 
   def project do
@@ -14,7 +14,7 @@ defmodule AshMongoDB.MixProject do
         main: "getting-started",
         extras:
           ~w(guides/getting-started.md guides/queries.md guides/expressions.md
-                   guides/reports.md guides/transactions.md guides/streams.md guides/deployment.md),
+                   guides/reports.md guides/transactions.md guides/streams.md guides/deployment.md CHANGELOG.md),
         groups_for_modules: [
           "Resources and writes": [
             AshMongoDB,

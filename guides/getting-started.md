@@ -1,6 +1,6 @@
 # Getting started
 
-Add `{:ash_mongodb, "~> 0.2.1"}` to your dependencies and run `mix deps.get`. Use a MongoDB replica set and a connection URL specifying your database. From a checkout, try the [inventory example](https://github.com/codyps/ash_mongodb/blob/v0.2.1/examples/inventory.exs).
+Add `{:ash_mongodb, "~> 0.3.0"}` to your dependencies and run `mix deps.get`. Use a MongoDB replica set and a connection URL specifying your database. From a checkout, try the [inventory example](https://github.com/codyps/ash_mongodb/blob/v0.3.0/examples/inventory.exs).
 
 ```sh
 MONGODB_URL='mongodb://127.0.0.1:27019/shop?replicaSet=rs0' mix run examples/inventory.exs
