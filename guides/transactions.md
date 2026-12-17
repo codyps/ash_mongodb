@@ -89,3 +89,16 @@ ExUnit.after_suite(fn _ -> :ok = AshMongoDB.Sandbox.drain() end)
 ```
 
 `drain/0` leaves active checkouts alone. Call `checkin/0` in the owner process for synchronous cleanup. Transactions can commit normally inside a test. An abrupt VM shutdown may leave test databases behind.
+
+## Diagnosing failures
+
+Call `AshMongoDB.error_hint(error)` on a driver error for a value-free
+explanation. Unknown failures return `nil`. The operation stop event also
+includes `:hint` on returned errors. A conflict may warrant retrying the whole
+transaction if its effects are safe to repeat. For an unknown commit result,
+check the outcome first. The original transaction error retains driver labels.
+
+[Document validation](https://www.mongodb.com/docs/manual/core/schema-validation/)
+failures become Ash change errors. When MongoDB includes property details the
+adapter maps public, unprotected, non-sensitive stored fields back to attributes.
+Check the live validator and BSON types when the server omits field details.

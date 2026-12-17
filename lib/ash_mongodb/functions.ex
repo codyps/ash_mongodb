@@ -155,5 +155,9 @@ defmodule AshMongoDB.Functions do
   end
 
   defp strict(op, args),
-    do: raise(ArgumentError, "Unsupported Mongo expression #{op}/#{length(args)}")
+    do:
+      raise(
+        ArgumentError,
+        "Unsupported Mongo expression #{op}/#{length(args)}. Use a supported expression from the Expressions guide or compute the value before building the query."
+      )
 end

@@ -951,7 +951,14 @@ defmodule AshMongoDB.Pipeline do
        )}
 
   defp expr(_, %t{} = v) when t in [DateTime, Date, NaiveDateTime, Decimal], do: {[], literal(v)}
-  defp expr(_, %t{}), do: raise(ArgumentError, "unsupported Mongo expression #{inspect(t)}")
+
+  defp expr(_, %t{}),
+    do:
+      raise(
+        ArgumentError,
+        "unsupported Mongo expression #{inspect(t)}. Use a supported expression from the Expressions guide or compute the value before building the query."
+      )
+
   defp expr(_, v), do: {[], literal(v)}
 
   defp ancestor(%Ash.Query.Parent{expr: e}, n), do: ancestor(e, n + 1)
@@ -1092,7 +1099,11 @@ defmodule AshMongoDB.Pipeline do
   defp cast(v, t) do
     if Ash.Type.composite?(t, []),
       do: v,
-      else: raise(ArgumentError, "unsupported MongoDB cast to #{inspect(t)}")
+      else:
+        raise(
+          ArgumentError,
+          "unsupported MongoDB cast to #{inspect(t)}. Use a supported expression from the Expressions guide or compute the value before building the query."
+        )
   end
 
   defp ci?(%Ref{attribute: %{type: Ash.Type.CiString}}), do: true

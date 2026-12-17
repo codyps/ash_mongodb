@@ -19,6 +19,16 @@ defmodule AshMongoDB do
   See [MongoDB aggregation pipelines](https://www.mongodb.com/docs/manual/core/aggregation-pipeline/).
   """
 
+  @doc """
+  Get a value-free diagnostic for a driver failure, or nil for unknown errors.
+  Transaction labels take priority over numeric codes. The driver still handles
+  retries. See [MongoDB transactions](https://www.mongodb.com/docs/manual/core/transactions/).
+
+      AshMongoDB.error_hint(%Mongo.Error{code: 112})
+  """
+  @spec error_hint(term()) :: String.t() | nil
+  defdelegate error_hint(error), to: AshMongoDB.Operation, as: :hint
+
   @typedoc "An Ash resource module or an existing query."
   @type queryable :: Ash.Resource.t() | Ash.Query.t()
   @typedoc "A successful value or an Ash or driver error."

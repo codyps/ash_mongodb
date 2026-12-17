@@ -55,7 +55,15 @@ defmodule AshMongoDB.Operation do
   defp execute(%{resource: r, operation: op} = metadata, fun) do
     :telemetry.span([:ash_mongodb, :operation], metadata, fn ->
       started = System.monotonic_time()
-      result = translate(fun.(), r)
+      raw = fun.()
+
+      metadata =
+        case raw do
+          {:error, reason} -> Map.put(metadata, :hint, hint(reason))
+          _ -> metadata
+        end
+
+      result = translate(raw, r)
       duration = System.monotonic_time() - started
       threshold = Application.get_env(:ash_mongodb, :slow_query_ms)
 
@@ -110,6 +118,61 @@ defmodule AshMongoDB.Operation do
     )
   end
 
+  def hint(%Mongo.Error{error_labels: labels, code: code}) do
+    cond do
+      "UnknownTransactionCommitResult" in (labels || []) ->
+        "Commit outcome unknown. Confirm the outcome before replaying any writes."
+
+      "TransientTransactionError" in (labels || []) ->
+        "Transient transaction error. Retry the entire transaction only if safe to replay."
+
+      true ->
+        code_hint(code)
+    end
+  end
+
+  def hint(%Mongo.WriteError{write_errors: errors}) when is_list(errors),
+    do: Enum.find_value(errors, &code_hint(&1["code"]))
+
+  def hint({:error, reason}), do: hint(reason)
+  def hint(%{errors: errors}) when is_list(errors), do: Enum.find_value(errors, &hint/1)
+  def hint(_), do: nil
+
+  defp code_hint(112),
+    do:
+      "Write conflict. Shorten competing transactions and retry the entire transaction only if safe to replay."
+
+  defp code_hint(251),
+    do: "Transaction no longer active. Check session lifetime and transaction timeouts."
+
+  defp code_hint(121),
+    do:
+      "MongoDB document validation failed. Compare stored field names and BSON types with the collection validator."
+
+  defp code_hint(_), do: nil
+
+  defp validation(r, info) do
+    rules = get_in(info, ["details", "schemaRulesNotSatisfied"]) || []
+
+    names =
+      for rule <- rules, prop <- rule["propertiesNotSatisfied"] || [], do: prop["propertyName"]
+
+    fields =
+      for a <- Info.attributes(r),
+          a.public?,
+          !a.sensitive?,
+          a.name not in Info.protected_fields(r),
+          AshMongoDB.Document.field(r, a) in names,
+          do: a.name
+
+    invalid(fields, code_hint(121))
+  end
+
+  defp translate({:error, %Mongo.Error{code: 121, error_info: info}}, r), do: validation(r, info)
+
+  defp translate({:error, %Mongo.WriteError{write_errors: [%{"code" => 121} = first | _]}}, r),
+    do: validation(r, first["errInfo"])
+
   defp translate(
          {:error, %Mongo.WriteError{write_errors: [%{"code" => 11000, "errmsg" => msg} | _]}},
          r
@@ -139,6 +202,10 @@ defmodule AshMongoDB.Operation do
 
     message = (identity && identity.message) || "has already been taken"
 
+    invalid(fields, message)
+  end
+
+  defp invalid(fields, message) do
     case fields do
       [field] -> {:error, InvalidAttribute.exception(field: field, message: message)}
       _ -> {:error, InvalidChanges.exception(fields: fields, message: message)}

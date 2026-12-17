@@ -214,4 +214,32 @@ defmodule OperationTest do
 
     assert Ash.count!(Inventory) == 2
   end
+
+  test "validation reports public fields without disclosing rejected values" do
+    Mongo.command!(
+      TestRepo,
+      [
+        collMod: "authors",
+        validator: %{"$jsonSchema" => %{"properties" => %{"score" => %{"minimum" => 5}}}}
+      ],
+      Sandbox.options(TestRepo)
+    )
+
+    assert {:error, %Ash.Error.Invalid{errors: [err]}} =
+             Ash.create(Author, %{name: "private", score: -12345})
+
+    assert %InvalidAttribute{field: :score} = err
+    assert Exception.message(err) =~ "collection validator"
+    refute Exception.message(err) =~ "12345"
+  end
+
+  test "ambiguous commits take precedence over conflict hints" do
+    conflict = %Mongo.Error{code: 112, message: "private"}
+    assert AshMongoDB.error_hint(conflict) =~ "entire transaction"
+
+    assert AshMongoDB.error_hint(%{conflict | error_labels: ["UnknownTransactionCommitResult"]}) =~
+             "Commit outcome unknown"
+
+    assert AshMongoDB.error_hint(:other) == nil
+  end
 end
