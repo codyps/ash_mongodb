@@ -94,3 +94,25 @@ MIX_ENV=test MONGODB_URL='mongodb://127.0.0.1:27189/ash_vector?directConnection=
 ```
 
 The script seeds a temporary collection with 1,000 rows, builds a text and a 16-dimensional vector index, then measures 50 samples per operation after five warmups. It verifies ten distinct matches per operation, the term in text results and the closest exact vector. Hybrid ranking includes two separate authorized reads and Elixir fusion. Timings exclude provisioning and indexing. CI prints p50 and p95 microseconds in the Atlas Local job. Set `ROWS` (at least 200) and `SAMPLES` for larger runs.
+
+## Repeatable regression checks
+
+The `0.2.1/` snapshot uses tag `v0.2.1`, 1,000 rows, 100 samples,
+four BEAM schedulers, MongoDB 7.0.14 and PostgreSQL 16.4. The serial run includes
+32 generated comparisons and a two-hop join on the databases. The concurrent
+run uses four clients with update tracking enabled. Native arrays have width 32.
+
+From the repository root, fetch locked dependencies there and in `bench/`,
+export both database URLs as above, and run the following on an idle machine.
+
+```sh
+ERL_FLAGS="+S 4" bash bench/snapshot.sh /tmp/candidate
+python3 bench/compare.py bench/0.2.1 /tmp/candidate
+```
+
+Compare on the same host with the same database settings. Each change is
+relative to the earlier value. Lower latency and higher throughput are better.
+Add `--fail-above 20` to exit nonzero on a MongoDB latency increase or
+throughput loss over 20%. Repeat noisy results before drawing conclusions.
+Missing MongoDB increments or command errors fail the comparison regardless
+of threshold. The ETS workload reports missed increments separately.
