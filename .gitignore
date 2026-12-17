@@ -9,3 +9,5 @@ erl_crash.dump
 /tmp/
 
 /ash_mongodb-*.tar
+
+/bench/__pycache__/

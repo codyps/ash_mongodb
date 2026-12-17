@@ -1,0 +1,7 @@
+operation,rows,array_width,samples,p50_us,p95_us
+array_sum,1000,32,100,753,1078
+element_count,1000,32,100,1921,3034
+graph_depth_4,1000,32,100,1008,1301
+grouped_authorized,1000,32,100,845,1032
+grouped_direct,1000,32,100,494,511
+five_minute_buckets,1000,32,100,1559,2109

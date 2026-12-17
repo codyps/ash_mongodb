@@ -1,0 +1,4 @@
+operation,grandchildren,samples,p50_us,p95_us
+first,1000,100,1523,3761
+last,1000,100,3006,5424
+absent,1000,100,2858,3751

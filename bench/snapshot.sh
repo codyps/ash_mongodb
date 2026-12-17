@@ -10,6 +10,7 @@ snapshot() {
   "$@" | tee /dev/stderr | sed -n '/^operation,/,$p'
 }
 snapshot env MIX_ENV=test mix run bench/native.exs >"$out/native.csv"
+snapshot env MIX_ENV=test mix run bench/fanout.exs >"$out/fanout.csv"
 cd bench
 snapshot env MIX_ENV=dev DEEP_JOIN=db PROPERTIES=32 mix run run.exs >"$out/serial.csv"
 snapshot env MIX_ENV=dev CLIENTS=4 mix run run.exs >"$out/clients.csv"

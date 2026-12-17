@@ -116,3 +116,44 @@ Add `--fail-above 20` to exit nonzero on a MongoDB latency increase or
 throughput loss over 20%. Repeat noisy results before drawing conclusions.
 Missing MongoDB increments or command errors fail the comparison regardless
 of threshold. The ETS workload reports missed increments separately.
+
+For repeated measurements, run the same snapshot command again with
+`/tmp/candidate/run-2` and `/tmp/candidate/run-3` as the output directories.
+The comparator takes the median of each metric across the base directory
+and its `run-*` directories. CI checks results and the comparison tool.
+Timing thresholds are opt-in because shared runners vary.
+
+## v0.2.1 versus dd6f27b
+
+These are medians of three runs on the same host. Values are serial p50
+latencies in microseconds. The Postgres and ETS columns come from the
+candidate runs. A dash means the workload was not measured for that adapter.
+
+| Workload | MongoDB v0.2.1 | MongoDB dd6f27b | AshPostgres | Ash ETS |
+| --- | ---: | ---: | ---: | ---: |
+| Get | 508 | 489 | 225 | 1,289 |
+| Page | 1,012 | 1,117 | 373 | 1,416 |
+| Count | 559 | 736 | 269 | 1,301 |
+| One-hop exists | 1,473 | 1,550 | 618 | 15,711 |
+| Two-hop exists | 1,271 | 1,242 | 370 | — |
+| Upsert | 1,524 | 1,250 | 785 | 1,305 |
+| Tracked increment | 2,044 | 1,527 | 832 | 1,384 |
+| Create 25 | 3,131 | 3,071 | 1,088 | 375 |
+| Update 25 | 2,926 | 3,281 | 1,076 | 6,750 |
+| Destroy 25 | 2,501 | 2,186 | 895 | 3,657 |
+| Authorized grouping | 66,839 | 856 | — | — |
+
+With four clients incrementing one record, MongoDB went from 316 to 512
+effective operations per second. Postgres reached 2,025 and ETS reached
+2,736. Across the three candidate runs, MongoDB and Postgres each retained
+all 1,200 increments. ETS missed 20.
+
+The separate `fanout.exs` benchmark uses the same script on both revisions.
+With 1,000 grandchildren, two-hop exists took 1,380 µs for a first match,
+1,889 µs for a last match and 1,831 µs for no match, down 41%, 19% and 20%.
+
+The optional 20% regression check flags count p50 (+32%) and depth-four
+graph traversal p95 (+25%). Postgres count p50 also rose 34%, so these runs
+cannot isolate the cause. One-hop exists and update-25 p95 rose 15% and 12%.
+Upsert p95 rose 3.5% despite the lower median. Reproduce the full comparison
+with `python3 bench/compare.py bench/0.2.1 bench/dd6f27b`.
