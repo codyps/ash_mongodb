@@ -70,6 +70,25 @@ defmodule AshMongoDB.Backfill do
 
           Enum.reduce_while(plans, %{batches: 0, modified: 0, status: :complete}, fn plan,
                                                                                      progress ->
+            id = Enum.join([inspect(r), ctx.coll, plan.version], ":")
+            # Pin the checksum before the first batch. A crashed runner can
+            # replay the guarded steps, but must not silently switch plans.
+            entry = %{
+              "resource" => inspect(r),
+              "collection" => ctx.coll,
+              "version" => plan.version,
+              "hash" => hash(plan),
+              "complete" => false
+            }
+
+            Mongo.update_one!(
+              ctx.repo,
+              @history,
+              %{"_id" => id},
+              %{"$setOnInsert" => entry},
+              [upsert: true] ++ db
+            )
+
             result =
               Enum.reduce_while(plan.steps, progress, fn step, acc ->
                 execute(ctx, compile_step(step), acc)
@@ -78,18 +97,14 @@ defmodule AshMongoDB.Backfill do
             if result.status == :paused do
               {:halt, result}
             else
-              Mongo.insert_one!(
-                ctx.repo,
-                @history,
-                %{
-                  "_id" => [inspect(r), ctx.coll, plan.version] |> Enum.join(":"),
-                  "resource" => inspect(r),
-                  "collection" => ctx.coll,
-                  "version" => plan.version,
-                  "hash" => hash(plan)
-                },
-                db
-              )
+              %{matched_count: 1} =
+                Mongo.update_one!(
+                  ctx.repo,
+                  @history,
+                  %{"_id" => id, "hash" => hash(plan)},
+                  %{"$set" => %{"complete" => true}},
+                  db
+                )
 
               {:cont, result}
             end
@@ -115,7 +130,12 @@ defmodule AshMongoDB.Backfill do
     unless Enum.map(rows, & &1["hash"]) == Enum.map(Enum.take(plans, length(rows)), &hash/1),
       do: raise(ArgumentError, "missing or modified document history")
 
-    Enum.drop(plans, length(rows))
+    completed = Enum.take_while(rows, & &1["complete"])
+
+    if length(completed) < length(rows) - 1,
+      do: raise(ArgumentError, "inconsistent document migration history")
+
+    Enum.drop(plans, length(completed))
   end
 
   defp compile_step({k, _}) when k in [:optional, :retain], do: :skip

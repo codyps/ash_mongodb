@@ -14,6 +14,7 @@ defmodule AshMongoDB.MigrationTask do
           domains: :string,
           resource: :string,
           path: :string,
+          collection: :string,
           tenant: :string,
           all_tenants: :boolean,
           name: :string,
@@ -40,6 +41,9 @@ defmodule AshMongoDB.MigrationTask do
     if (action != :generate && opts[:check]) ||
          (action not in [:generate, :up, :down] && opts[:dry_run]),
        do: Mix.raise("Use ash_mongodb.status to preview pending migrations")
+
+    if opts[:collection] && (!opts[:resource] or action in [:generate, :squash]),
+      do: Mix.raise("select a resource and use --collection with migrate, status or rollback")
 
     if opts[:all_tenants] && (opts[:tenant] || action not in [:up, :status]),
       do: Mix.raise("use --all-tenants alone for migrate or status")

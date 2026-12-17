@@ -55,6 +55,10 @@ defmodule DocumentMigrationTest do
 
     assert {:preview, [_, _]} = run.(dry_run: true)
     assert %{status: :paused, modified: 2} = run.(max_batches: 1)
+    original = File.read!(file)
+    File.write!(file, String.replace(original, "extra", "changed"))
+    assert_raise ArgumentError, ~r/history/, fn -> run.([]) end
+    File.write!(file, original)
     db = AshMongoDB.Connection.options(TenantItem, %{tenant: "one"})
 
     Mongo.update_one!(

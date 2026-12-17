@@ -66,4 +66,52 @@ defmodule CollectionTest do
     assert [] == Photo |> Ash.Query.filter(exists(notes, body == "unrelated")) |> Ash.read!()
     assert [_] = Photo |> Ash.Query.filter(exists(notes, body == "mine")) |> Ash.read!()
   end
+
+  @tag :tmp_dir
+  test "CLI migrates and backfills only the selected physical collection", %{tmp_dir: path} do
+    args = ["--path", path, "--collection", "posts"]
+    index = Path.join(path, "index")
+    AshMongoDB.Migrations.generate(PolyNote, path: index)
+
+    Mix.Tasks.AshMongodb.Migrate.run([
+      "--resource",
+      "PolyNote",
+      "--collection",
+      "posts",
+      "--path",
+      index
+    ])
+
+    assert %{applied: 1} =
+             AshMongoDB.Migrations.run(PolyNote, :status, path: index, collection: :posts)
+
+    assert %{applied: 0} = AshMongoDB.Migrations.run(PolyNote, :status, path: index)
+    AshMongoDB.DocumentMigration.generate(PolyNote, path: path)
+    Mix.Tasks.AshMongodb.Backfill.run(["PolyNote" | args])
+
+    assert {:preview, []} =
+             AshMongoDB.Backfill.run(PolyNote, path: path, collection: :posts, dry_run: true)
+
+    assert {:preview, [_]} = AshMongoDB.Backfill.run(PolyNote, path: path, dry_run: true)
+    assert_raise ArgumentError, fn -> Collection.resolve(PolyNote, "post_notes") end
+  end
+
+  test "record metadata rejects conflicting aliases and raw streams retain source", %{ctx: ctx} do
+    note = Ash.create!(PolyNote, %{id: 7, body: "photo"}, context: ctx)
+
+    assert [row] =
+             PolyNote
+             |> Ash.Query.set_context(ctx)
+             |> AshMongoDB.Native.raw_stream!()
+             |> Enum.to_list()
+
+    assert Ash.Resource.get_metadata(row, :mongo_collection) == :photos
+
+    conflicting =
+      note
+      |> Ash.Changeset.for_update(:update, %{body: "conflict"})
+      |> Ash.Changeset.set_context(Collection.context(PolyNote, :posts))
+
+    assert_raise ArgumentError, ~r/conflicting/, fn -> Collection.key(conflicting) end
+  end
 end

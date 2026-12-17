@@ -141,9 +141,17 @@ defmodule AshMongoDB.DocumentMigration do
 
                 cast =
                   cond do
-                    p.type == f.type -> []
-                    @types[f.type] && @types[p.type] -> [{:convert, f.source, @types[f.type]}]
-                    true -> [{:manual, f.source, :conversion}]
+                    p.type == f.type ->
+                      []
+
+                    f.type == Ash.Type.Boolean and p.type == Ash.Type.String ->
+                      [{:manual, f.source, :conversion}]
+
+                    @types[f.type] && @types[p.type] ->
+                      [{:convert, f.source, @types[f.type]}]
+
+                    true ->
+                      [{:manual, f.source, :conversion}]
                   end
 
                 move ++ cast ++ if(f.required and !p.required, do: addition(f), else: [])

@@ -28,8 +28,17 @@ defmodule AshMongoDB.Collection do
 
       AshMongoDB.Collection.resolve(Note, :photos)
   """
-  @spec resolve(Ash.Resource.t(), atom() | nil) :: String.t()
+  @spec resolve(Ash.Resource.t(), atom() | String.t() | nil) :: String.t()
   def resolve(r, key) when key in [nil, :default], do: AshMongoDB.DataLayer.source(r)
+
+  def resolve(r, key) when is_binary(key) do
+    names = Spark.Dsl.Extension.get_opt(r, [:mongodb], :collections, [])
+
+    case Enum.find(names, fn {k, _} -> Atom.to_string(k) == key end) do
+      {alias_name, _} -> resolve(r, alias_name)
+      nil -> raise ArgumentError, "unknown MongoDB collection alias for #{inspect(r)}"
+    end
+  end
 
   def resolve(r, key) do
     names = Spark.Dsl.Extension.get_opt(r, [:mongodb], :collections, [])
@@ -66,7 +75,7 @@ defmodule AshMongoDB.Collection do
     if !is_nil(a) and !is_nil(b) and a != b,
       do: raise(ArgumentError, "conflicting MongoDB collections")
 
-    a || b
+    if is_nil(a), do: b, else: a
   end
 
   @doc false

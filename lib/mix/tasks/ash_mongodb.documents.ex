@@ -47,6 +47,7 @@ defmodule Mix.Tasks.AshMongodb.Backfill do
           dry_run: :boolean,
           batch_size: :integer,
           max_batches: :integer,
+          collection: :string,
           tenant: :string
         ]
       )

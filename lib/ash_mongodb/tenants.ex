@@ -136,7 +136,7 @@ defmodule AshMongoDB.Tenants do
           {tenant(), Migrations.preview() | {:applied, non_neg_integer()}}
         ]
   def migrate_all(r, opts \\ []) do
-    Keyword.validate!(opts, [:path, :dry_run, :allow_drop])
+    Keyword.validate!(opts, [:path, :dry_run, :allow_drop, :collection])
     for id <- list(r), do: {id, Migrations.run(r, :up, Keyword.put(opts, :tenant, id))}
   end
 end
