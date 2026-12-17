@@ -228,3 +228,30 @@ each on 1,000 rows gave the following results in microseconds.
 MongoDB p50 rose 1.6% and p95 rose 0.1% on these smaller records.
 Run-to-run variation exceeded those differences. These measurements
 do not establish an improvement for the smaller workload.
+
+## Compound keyset pagination
+
+Use the same script on each revision with a disposable replica set.
+
+```sh
+ERL_FLAGS="+S 4" MIX_ENV=test ROWS=10000 SAMPLES=100 mix run bench/keyset.exs
+```
+
+Export `MONGODB_URL` before running. The script creates a compound index on
+`rank` and `_id`, with ties every 17 records. It takes an Ash cursor from ID
+9,000, reads ten records on either side and checks all returned IDs. The
+timings cover the Ash reads after five warmups. The plan counts come from
+separate execution stats for the corresponding cursor predicate, sort and
+limit of 11. Ash requests one extra row to detect another page.
+
+Medians across [four pairs of runs](keyset-runs.csv) on MongoDB 7.0.14
+with alternating run order are shown below. Latencies are microseconds.
+
+| Direction | Revision | Keys examined | Documents examined | p50 | p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| After | b3fec02 | 9,011 | 9,011 | 16,341 | 17,698.5 |
+| After | Optimized | 11 | 11 | 774.5 | 1,008.5 |
+| Before | b3fec02 | 1,012 | 1,012 | 5,670.5 | 6,979 |
+| Before | Optimized | 11 | 11 | 768 | 886.5 |
+
+Results depend on cursor position, index order and data distribution.

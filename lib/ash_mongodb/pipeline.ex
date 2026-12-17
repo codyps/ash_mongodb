@@ -419,7 +419,7 @@ defmodule AshMongoDB.Pipeline do
 
   def filter(r, %Ash.Filter{expression: e}), do: filter(r, e)
   # Filter on local attributes before materializing lookup arrays. Splitting is
-  # valid for a top-level AND only. OR and NOT keep their three-valued logic.
+  # valid for a top-level AND only.
   def filter(r, %BooleanExpression{op: :and} = e) do
     parts = Enum.map(conjuncts(e), &filter(r, &1))
     {local, joined} = Enum.split_with(parts, &match?([%{"$match" => _}], &1))
@@ -534,7 +534,61 @@ defmodule AshMongoDB.Pipeline do
     [%{"$match" => %{Document.field(r, n) => AshMongoDB.Geometry.condition(op, shape)}}]
   end
 
-  def filter(r, f), do: expression_filter(r, f)
+  def filter(r, e) do
+    case selector(r, e) do
+      nil -> expression_filter(r, e)
+      match -> [%{"$match" => match}]
+    end
+  end
+
+  # Ash expands a compound keyset into an OR of equality prefixes and
+  # range comparisons. At match boundaries only true passes, so a positive
+  # AND/OR tree can use native predicates. Never push through NOT or split
+  # off a branch that needs expression or relationship semantics.
+  defp selector(r, %BooleanExpression{op: op, left: l, right: h}) when op in [:and, :or] do
+    with left when not is_nil(left) <- selector(r, l),
+         right when not is_nil(right) <- selector(r, h) do
+      key = if op == :or, do: "$or", else: "$and"
+      %{key => [left, right]}
+    end
+  end
+
+  defp selector(r, %{
+         operator: op,
+         left: %Ref{relationship_path: [], attribute: %Ash.Resource.Attribute{} = attr},
+         right: v
+       }) do
+    field = Document.field(r, attr)
+
+    cond do
+      op == :is_nil and v == true and not is_tuple(attr.type) and attr.type != Ash.Type.CiString ->
+        %{field => scalar_match(nil)}
+
+      (is_map_key(@ranges, op) or op == :==) and comparable?(attr.type, v) ->
+        # A native comparison can match an array element. Keep scalar
+        # semantics even if a legacy document contains an unexpected array.
+        comparison = Map.get(@ranges, op, "$eq")
+        %{field => %{comparison => v, "$not" => %{"$type" => "array"}}}
+
+      true ->
+        nil
+    end
+  end
+
+  defp selector(_, _), do: nil
+
+  defp comparable?(t, v) when t in [Ash.Type.Integer, Ash.Type.Float], do: is_number(v)
+
+  defp comparable?(t, v) when t in [Ash.Type.String, Ash.Type.UUID, Ash.Type.UUIDv7],
+    do: is_binary(v)
+
+  defp comparable?(t, v) when t in [Ash.Type.UtcDatetime, Ash.Type.UtcDatetimeUsec],
+    do: is_struct(v, DateTime)
+
+  defp comparable?(Ash.Type.Date, v), do: is_struct(v, Date)
+  defp comparable?(Ash.Type.NaiveDatetime, v), do: is_struct(v, NaiveDateTime)
+  defp comparable?(AshMongoDB.ObjectId, v), do: is_struct(v, BSON.ObjectId)
+  defp comparable?(_, _), do: false
 
   defp index_key?(key) when is_binary(key) or is_atom(key),
     do: Regex.match?(~r/^[A-Za-z_][A-Za-z_0-9]*$/, to_string(key))

@@ -25,6 +25,43 @@ if page.more?, do: Ash.page!(page, :next)
 The primary key breaks ties between equal scores. For offset pagination,
 enable offsets and pass `page: [offset: 20, limit: 20]`.
 
+### Index a keyset cursor
+
+For a leaderboard sorted by a required integer score and an ID, declare
+a [compound index](https://www.mongodb.com/docs/manual/core/indexes/index-types/index-compound/)
+in the resource. Match the sort directions and use stored MongoDB names.
+A single primary key on a non-temporal resource is stored as `_id`.
+
+```elixir
+mongodb do
+  repo(MyApp.Mongo)
+  collection("authors")
+  indexes([[name: "score_id", key: [score: -1, _id: 1]]])
+end
+```
+
+[Provision the index](deployment.md) and enable keyset pagination on the
+read action. Use a stable unique tie-breaker to page across equal scores.
+
+```elixir
+query = Ash.Query.sort(Author, score: :desc, id: :asc)
+first = Ash.read!(query, actor: actor, page: [limit: 20])
+
+if first.more? do
+  second = Ash.page!(first, :next)
+  Ash.page!(second, :prev)
+end
+```
+
+After a score of 50 the next page includes scores below 50 and any remaining
+authors at 50 with a larger ID. The adapter can compile this to a native
+[MongoDB OR predicate](https://www.mongodb.com/docs/manual/reference/operator/query/or/).
+Supported comparisons include numeric, string, UUID, date, datetime and
+ObjectId attributes. If a branch requires a calculation, case folding or a
+relationship lookup, the full disjunction keeps its expression semantics.
+Nullable sort fields can require an extra sort stage for null placement.
+Other stages such as a lookup before sorting can also change the query plan.
+
 ## Write a batch
 
 These examples assume `Item` has a writable `:sku`, an integer `:stock`,
