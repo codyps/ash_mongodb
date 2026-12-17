@@ -25,6 +25,8 @@ defmodule AshMongoDB.DocumentMigration do
   @doc """
   Compare stored attributes with the latest snapshot. The initial snapshot is a baseline.
   Use `path: "priv/my_shapes"` to override the default `priv/ash_mongodb_documents`.
+
+      AshMongoDB.DocumentMigration.generate(Item, dry_run: true)
   """
   @spec generate(Ash.Resource.t(), keyword()) ::
           :unchanged | {:created, String.t()} | {:preview, plan()}

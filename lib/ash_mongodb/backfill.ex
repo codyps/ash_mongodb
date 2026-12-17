@@ -26,6 +26,8 @@ defmodule AshMongoDB.Backfill do
   Process pending versions. Use `tenant: "acme"` for context tenancy.
   Dry runs return pending steps without locking or writing. Replace manual
   steps in unapplied snapshots only after resolving the underlying change.
+
+      AshMongoDB.Backfill.run(Item, batch_size: 250)
   """
   @spec run(Ash.Resource.t(), keyword()) :: progress() | {:preview, [DocumentMigration.plan()]}
   def run(r, opts \\ []) do
