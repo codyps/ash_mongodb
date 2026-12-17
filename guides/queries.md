@@ -273,3 +273,20 @@ Use generated indexes for version lookup. MongoDB unique indexes cannot enforce 
 ## Bulk command sizes
 
 Bulk creates and per-record updates split ordered command batches at 1,000 inputs or approximately 8 MiB of encoded attributes. A single item may exceed the batching target but must still fit MongoDB limits. The estimate excludes expressions and envelope overhead. Atomic bulk operations preserve a single transaction across commands within a data-layer call. Query-based writes that need the original match set still retain matching IDs or projections. Joined updates also freeze the computed assignments before any write, then split update commands at 1,000 assignments or approximately 8 MiB. A large joined update without temporal history or relationship integrity checks reads original records by batch for returned results. Non-returning joined updates use driver counts when possible. Returning records still requires memory for the output list. Use bounded Ash action batches when transactions can be independent.
+
+## Inspect aggregates and writes
+
+Use a prepared query and the same atomic action you plan to run.
+
+```elixir
+{:ok, stages} = AshMongoDB.aggregate_pipeline(query, [{:rows, :count}, {:total, :sum, field: :score}])
+changeset = Ash.Changeset.fully_atomic_changeset(Item, :bump, %{})
+{:ok, update} = AshMongoDB.write_plan(query, changeset)
+{:ok, destroy} = AshMongoDB.write_plan(query, :destroy)
+```
+
+Inspect `update.selection` for the target filter and `update.assignments` for
+the expressions that compute new values. A true `snapshot?` means that the
+adapter reads the targets inside a transaction. These previews omit action
+authorization, hooks and runtime batching. Keep them private because stages
+can contain literal inputs.

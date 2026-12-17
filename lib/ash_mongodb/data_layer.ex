@@ -1229,22 +1229,50 @@ defmodule AshMongoDB.DataLayer do
   def destroy_query(q, c, r, o),
     do: Operation.run(r, :destroy_query, fn -> write_query(:destroy, q, c, r, o) end)
 
+  defp snapshot_required?(kind, r, c) do
+    Integrity.enabled?(r, kind) or Info.temporal?(r) or (kind == :update and joined?(r, c))
+  end
+
+  defp write_input(q, c, snapshot?) do
+    c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
+    at = if snapshot?, do: c.as_of || q.as_of || DateTime.utc_now(), else: q.as_of
+    {pipeline, extras} = Pipeline.build(merge_filter(%{q | as_of: at}, c.filter))
+    guard = tenant_filter(c)
+    pipeline = if guard == %{}, do: pipeline, else: [%{"$match" => guard} | pipeline]
+    {if(snapshot?, do: %{c | as_of: at}, else: c), pipeline, extras}
+  end
+
+  @doc false
+  def preview_write(%{resource: r} = q, c, kind) do
+    snapshot? = snapshot_required?(kind, r, c)
+    {c, pipeline, _} = write_input(q, c, snapshot?)
+
+    stages =
+      if kind == :update do
+        {steps, fields} = Temporal.with_instant(c.as_of, fn -> assignments(r, c) end)
+        steps ++ [%{"$set" => fields}]
+      else
+        []
+      end
+
+    %{
+      operation: kind,
+      collection: source(r),
+      selection: pipeline,
+      assignments: stages,
+      snapshot?: snapshot?,
+      integrity?: Integrity.enabled?(r, kind),
+      temporal?: Info.temporal?(r)
+    }
+  end
+
   defp write_query(kind, q, c, r, o) do
     cond do
-      Integrity.enabled?(r, kind) or Info.temporal?(r) or (kind == :update and joined?(r, c)) ->
+      snapshot_required?(kind, r, c) ->
         atomic(r, fn ->
-          c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
-          at = c.as_of || q.as_of || DateTime.utc_now()
-          {p, _} = Pipeline.build(merge_filter(%{q | as_of: at}, c.filter))
+          {c, pipeline, _} = write_input(q, c, true)
 
-          with {:ok, rows} <-
-                 snapshot_write(
-                   r,
-                   %{c | as_of: at},
-                   [%{"$match" => tenant_filter(c)} | p],
-                   kind,
-                   o[:return_records?]
-                 ) do
+          with {:ok, rows} <- snapshot_write(r, c, pipeline, kind, o[:return_records?]) do
             if o[:return_records?] do
               {:ok, Enum.map(rows, &Bulk.put_metadata(&1, c))}
             else
@@ -1263,10 +1291,7 @@ defmodule AshMongoDB.DataLayer do
   end
 
   defp do_write_query(kind, q, c, r, o) do
-    c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
-    {pipeline, extras} = Pipeline.build(merge_filter(q, c.filter))
-    guard = tenant_filter(c)
-    pipeline = if guard == %{}, do: pipeline, else: [%{"$match" => guard} | pipeline]
+    {c, pipeline, extras} = write_input(q, c, false)
 
     case pipeline do
       [%{"$match" => %{"_id" => %{"$eq" => _}} = match}] ->

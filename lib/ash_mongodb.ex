@@ -178,6 +178,118 @@ defmodule AshMongoDB do
   end
 
   @doc """
+  Compile standalone aggregate tuples without executing an action or authorizing
+  a read. Treat the pipeline as private. Multiple aggregates use positional
+  keys such as `a0` and `a1` in the supplied order.
+
+      AshMongoDB.aggregate_pipeline(query, [{:rows, :count}, {:total, :sum, field: :score}])
+  """
+  @spec aggregate_pipeline(Ash.Query.t(), Ash.aggregate() | [Ash.aggregate()]) :: result([map()])
+  def aggregate_pipeline(%Ash.Query{} = query, aggregates) do
+    with {:ok, q} <- Ash.Query.data_layer_query(query),
+         {:ok, aggs} <- compile_aggregates(query.resource, List.wrap(aggregates)) do
+      {p, _} = Pipeline.aggregate_input(q, aggs)
+
+      stages =
+        AshMongoDB.Temporal.with_instant(q.as_of, fn ->
+          case aggs do
+            [a] ->
+              Pipeline.group(q.resource, a)
+
+            many ->
+              indexed = Enum.with_index(many, fn a, i -> {a, "a#{i}"} end)
+              elem(Pipeline.groups(q.resource, indexed), 1)
+          end
+        end)
+
+      {:ok, p ++ stages}
+    end
+  end
+
+  defp compile_aggregates(_, []),
+    do: {:error, ArgumentError.exception("supply at least one aggregate")}
+
+  defp compile_aggregates(r, aggs) do
+    Enum.reduce_while(aggs, {:ok, []}, fn spec, {:ok, acc} ->
+      result =
+        case spec do
+          {name, kind} ->
+            Ash.Query.Aggregate.new(r, name, kind)
+
+          {name, kind, opts} ->
+            Ash.Query.Aggregate.new(r, name, kind, opts)
+
+          %Ash.Query.Aggregate{resource: ^r} = a ->
+            {:ok, a}
+
+          _ ->
+            {:error, ArgumentError.exception("expected a standalone aggregate for #{inspect(r)}")}
+        end
+
+      case result do
+        {:ok, %{relationship_path: []} = a} ->
+          {:cont, {:ok, [a | acc]}}
+
+        {:ok, _} ->
+          {:halt, {:error, ArgumentError.exception("query the related resource directly")}}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+      error -> error
+    end
+  end
+
+  @typedoc "Target selection and value computation before a query write. No database commands are issued."
+  @type write_plan :: %{
+          operation: :update | :destroy,
+          collection: String.t(),
+          selection: [map()],
+          assignments: [map()],
+          snapshot?: boolean(),
+          temporal?: boolean(),
+          integrity?: boolean()
+        }
+
+  @doc """
+  Inspect a bulk write's selection and assignment stages without applying changes.
+  Use a prepared atomic changeset for an update or a filtered destroy. A bare
+  `:destroy` uses the query alone. This preview skips Ash authorization and hooks.
+  It contains literal values. Never execute it as an authorized command.
+
+      changeset = Ash.Changeset.fully_atomic_changeset(Item, :bump, %{})
+      AshMongoDB.write_plan(query, changeset)
+      AshMongoDB.write_plan(query, :destroy)
+
+  Snapshot assignments may include lookups evaluated before any mutation.
+  Command batching, history records and integrity side effects happen at runtime.
+  """
+  @spec write_plan(Ash.Query.t(), Ash.Changeset.t() | :destroy) :: result(write_plan())
+  def write_plan(%Ash.Query{resource: r} = query, :destroy) do
+    write_plan(query, %{Ash.Changeset.new(r) | action_type: :destroy})
+  end
+
+  def write_plan(
+        %Ash.Query{resource: r} = query,
+        %Ash.Changeset{resource: r, valid?: true, action_type: kind} = c
+      )
+      when kind in [:update, :destroy] do
+    with {:ok, q} <- Ash.Query.data_layer_query(query) do
+      {:ok, DataLayer.preview_write(q, c, kind)}
+    end
+  end
+
+  def write_plan(_, _),
+    do:
+      {:error,
+       ArgumentError.exception(
+         "expected a valid update or destroy changeset for the query resource"
+       )}
+
+  @doc """
   Ask MongoDB to explain a compiled query. Execution statistics run the read on the server. The default requests the planner only. See [explain results](https://www.mongodb.com/docs/manual/reference/explain-results/).
 
       AshMongoDB.explain(Ash.Query.new(Item), :execution_stats)
