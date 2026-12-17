@@ -130,6 +130,38 @@ defmodule WriteResultTest do
     assert outcome(result) == :unchanged
   end
 
+  test "returning bulk updates keep exact values, including mixed batches and no-ops" do
+    opts = [strategy: :atomic] ++ @opts
+    Ash.create!(Author, %{name: "large", score: 2_147_483_647})
+    Ash.create!(Author, %{name: "small", score: -2})
+
+    bumped = Ash.bulk_update!(Author, :bump, %{}, opts)
+
+    assert Enum.sort(Enum.map(bumped.records, &{&1.name, &1.score})) ==
+             [{"large", 2_147_483_649}, {"small", 0}]
+
+    for row <- bumped.records do
+      assert write_result(row).previous_values == %{score: row.score - 2}
+      assert Ash.get!(Author, row.id).score == row.score
+    end
+
+    assert %{unchanged: 2} = bulk_summary(Ash.bulk_update!(Author, :subtract, %{by: 0}, opts))
+    Ash.create!(Author, %{name: "empty", score: nil})
+    mixed = Ash.bulk_update!(Author, :subtract, %{by: 1}, opts)
+    assert %{updated: 2, unchanged: 1} = bulk_summary(mixed)
+
+    assert Enum.sort(Enum.map(mixed.records, &{&1.name, &1.score})) ==
+             [{"empty", nil}, {"large", 2_147_483_648}, {"small", -1}]
+
+    literal = Ash.bulk_update!(Author, :update, %{score: -1}, opts)
+    assert %{updated: 2, unchanged: 1} = bulk_summary(literal)
+
+    for row <- literal.records do
+      assert row.score == -1
+      assert Ash.get!(Author, row.id).name == row.name
+    end
+  end
+
   test "concurrent increments each report their own pre-image" do
     a = Ash.create!(Author, %{name: "counter"})
 

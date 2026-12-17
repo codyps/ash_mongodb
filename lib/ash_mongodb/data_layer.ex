@@ -1284,16 +1284,22 @@ defmodule AshMongoDB.DataLayer do
   defp tracked_update(r, c, match) do
     [%{"$set" => fields}] = update = changes(r, c)
 
+    case integer_delta(r, c, fields) do
+      {key, delta} -> increment_returning(r, c, match, update, key, delta)
+      nil -> guarded_update(r, c, match, fields)
+    end
+  end
+
+  defp integer_delta(r, c, fields) do
     with [{key, expression}] <- Map.to_list(fields),
          true <- is_map(expression),
          [{op, [ref, %{"$literal" => n}]}] <- Map.to_list(expression),
          true <- op in ["$add", "$subtract"] and is_integer(n) and ref == "$" <> key,
          [{attr, _}] <- c.atomics,
          Ash.Type.Integer <- Info.attribute(r, attr).type do
-      delta = if op == "$add", do: n, else: -n
-      increment_returning(r, c, match, update, key, delta)
+      {key, if(op == "$add", do: n, else: -n)}
     else
-      _ -> guarded_update(r, c, match, fields)
+      _ -> nil
     end
   end
 
@@ -1416,9 +1422,30 @@ defmodule AshMongoDB.DataLayer do
         keys = Map.keys(c.attributes) ++ Keyword.keys(c.atomics)
         touched = Enum.map(keys, &Document.field(r, &1))
 
+        mutation = mutation(kind, r, c)
+
+        plan =
+          cond do
+            !o[:return_records?] ->
+              :none
+
+            kind == :destroy ->
+              :deleted
+
+            Enum.all?(pipeline, &match?(%{"$match" => _}, &1)) ->
+              return_plan(r, c, mutation)
+
+            true ->
+              :fetch
+          end
+
         select =
           cond do
-            !o[:return_records?] or (kind == :update and !WriteResult.track_updates?(r)) ->
+            is_tuple(plan) ->
+              fields = Map.new(Info.attributes(r), &{Document.field(r, &1), 1})
+              [%{"$project" => Map.put(fields, "_id", 1)}]
+
+            plan == :none or (kind == :update and !WriteResult.track_updates?(r)) ->
               [%{"$project" => %{"_id" => 1}}]
 
             kind == :destroy ->
@@ -1435,13 +1462,16 @@ defmodule AshMongoDB.DataLayer do
           |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
             sel = %{"_id" => %{"$in" => Enum.map(batch, & &1["_id"])}}
 
-            with {:ok, res} <- mutate(kind, r, c, sel),
-                 {:ok, rows} <- returning(kind, r, c, sel, batch, o) do
+            with {:ok, res} <- mutate(mutation, r, c, sel),
+                 {:ok, rows} <- returning(plan, r, c, sel, batch, res) do
               unless o[:return_records?], do: Operation.counts(r, kind, res)
 
               records =
                 Enum.zip_with(batch, rows, fn old, doc ->
-                  old = if kind == :update, do: Map.merge(Map.drop(doc, touched), old), else: old
+                  old =
+                    if plan == :fetch,
+                      do: Map.merge(Map.drop(doc, touched), old),
+                      else: old
 
                   WriteResult.load(r, kind, old, if(kind == :update, do: doc), c, extras)
                   |> Bulk.put_metadata(c)
@@ -1465,13 +1495,32 @@ defmodule AshMongoDB.DataLayer do
     end
   end
 
-  defp returning(kind, r, c, sel, batch, o) do
+  # Only simple selections expose unmodified pre-images. The transaction
+  # ensures that the selected versions are the ones update_many changed.
+  defp return_plan(r, c, [%{"$set" => fields}]) do
     cond do
-      !o[:return_records?] ->
+      Enum.any?(Map.keys(fields), &String.contains?(&1, ".")) ->
+        :fetch
+
+      c.atomics == [] ->
+        values = Map.new(fields, fn {key, %{"$literal" => value}} -> {key, value} end)
+        {:set, bson_document(values)}
+
+      true ->
+        integer_delta(r, c, fields) || :fetch
+    end
+  end
+
+  defp returning(plan, r, c, sel, batch, res) do
+    cond do
+      plan == :none ->
         {:ok, []}
 
-      kind == :destroy ->
+      plan == :deleted ->
         {:ok, batch}
+
+      is_tuple(plan) and res.matched_count == length(batch) and exact_batch?(plan, batch) ->
+        {:ok, Enum.map(batch, &post_image(&1, plan))}
 
       true ->
         with {:ok, docs} <- fetch(r, [%{"$match" => sel}], c) do
@@ -1480,6 +1529,18 @@ defmodule AshMongoDB.DataLayer do
         end
     end
   end
+
+  defp exact_batch?({:set, _}, _), do: true
+
+  defp exact_batch?({key, delta}, batch) do
+    Enum.all?(batch, fn doc ->
+      n = doc[key]
+      is_integer(n) and (n + delta) in -9_223_372_036_854_775_808..9_223_372_036_854_775_807
+    end)
+  end
+
+  defp post_image(doc, {:set, fields}), do: Map.merge(doc, fields)
+  defp post_image(doc, {key, delta}), do: Map.update!(doc, key, &(&1 + delta))
 
   defp modify(r, c, sel) do
     Mongo.find_one_and_update(
@@ -1493,11 +1554,15 @@ defmodule AshMongoDB.DataLayer do
   end
 
   defp no_return(kind, r, c, match) do
-    with {:ok, res} <- mutate(kind, r, c, match), do: Operation.counts(r, kind, res)
+    with {:ok, res} <- mutate(mutation(kind, r, c), r, c, match),
+         do: Operation.counts(r, kind, res)
   end
 
-  defp mutate(:update, r, c, sel) do
-    Mongo.update_many(repo(r), source(r), sel, changes(r, c), opts(r, c))
+  defp mutation(:destroy, _, _), do: :destroy
+  defp mutation(:update, r, c), do: changes(r, c)
+
+  defp mutate(update, r, c, sel) when is_list(update) do
+    Mongo.update_many(repo(r), source(r), sel, update, opts(r, c))
     |> Pipeline.translate_error(c.atomics)
   end
 
