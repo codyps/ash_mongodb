@@ -57,7 +57,7 @@ defmodule AshMongoDB.WriteResult do
 
   @doc false
   def load(r, operation, before, current, c, extras \\ []) do
-    record = Document.load(r, current || before, extras)
+    record = Document.load(r, current || before, extras) |> AshMongoDB.Collection.tag(c)
 
     if operation == :update and !track_updates?(r),
       do: record,

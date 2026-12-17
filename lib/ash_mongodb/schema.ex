@@ -97,7 +97,7 @@ defmodule AshMongoDB.Schema do
       else:
         Mongo.create_indexes(
           repo,
-          DataLayer.source(resource),
+          AshMongoDB.Collection.resolve(resource, options[:collection]),
           indexes,
           AshMongoDB.Connection.options(resource, Map.new(options))
         )

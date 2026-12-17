@@ -17,6 +17,7 @@ defmodule AshMongoDB.DataLayer do
   | --- | --- |
   | `repo` | Required named Mongo topology, for example `MyApp.Mongo`. |
   | `collection` | Required collection name as a string. |
+  | `collections` | Named alternatives to the default collection. See `AshMongoDB.Collection`. |
   | `collection_options` | Native creation options passed to `AshMongoDB.Storage.provision/2`. |
   | `indexes` | List of driver definitions with unique names and ordered keys using stored field names. |
   | `ttl` | Date attribute and expiry in seconds, for example `[expires_at: 0]`. |
@@ -45,6 +46,7 @@ defmodule AshMongoDB.DataLayer do
   @behaviour Ash.DataLayer
   alias AshMongoDB.{Pipeline, Document, Connection, Operation, WriteResult, Temporal, Integrity}
   alias Ash.Resource.Info
+  alias AshMongoDB.Collection
   alias Ash.Actions.Helpers.Bulk
 
   @mongo %Spark.Dsl.Section{
@@ -52,6 +54,7 @@ defmodule AshMongoDB.DataLayer do
     schema: [
       repo: [type: :atom, required: true],
       collection: [type: :string, required: true],
+      collections: [type: :keyword_list, default: []],
       collection_options: [type: :keyword_list, default: []],
       document_upgrades: [type: {:list, {:list, {:map, :string, :any}}}, default: []],
       shard_key: [type: :keyword_list, default: []],
@@ -188,6 +191,7 @@ defmodule AshMongoDB.DataLayer do
     do: %{
       resource: r,
       domain: domain,
+      mongo_collection: nil,
       lock: nil,
       search: nil,
       search_options: [],
@@ -251,7 +255,8 @@ defmodule AshMongoDB.DataLayer do
       {:ok,
        %{
          q
-         | tenant: Ash.ToTenant.to_tenant(get_in(ctx, [:private, :tenant]), q.resource),
+         | mongo_collection: get_in(ctx, [:data_layer, :mongo_collection]),
+           tenant: Ash.ToTenant.to_tenant(get_in(ctx, [:private, :tenant]), q.resource),
            as_of: get_in(ctx, [:private, :as_of]),
            read_options:
              Connection.read_options(get_in(ctx, [:data_layer, :mongo_read_options]) || []),
@@ -300,7 +305,7 @@ defmodule AshMongoDB.DataLayer do
     if in_transaction?(r) and options[:read_preference] not in [nil, %{mode: :primary}],
       do: raise(ArgumentError, "MongoDB transactions require primary reads")
 
-    case cursor(r, p, options ++ opts(r, scope)) do
+    case cursor(r, Collection.source(r, scope), p, options ++ opts(r, scope)) do
       {:error, e} ->
         {:error, e}
 
@@ -311,18 +316,18 @@ defmodule AshMongoDB.DataLayer do
   end
 
   # A plain selection needs no aggregation. Never reorder pipeline stages.
-  defp cursor(r, p, opts) do
+  defp cursor(r, coll, p, opts) do
     case {opts[:allow_disk_use], p} do
       {nil, [%{"$match" => match}, %{"$project" => fields}]}
       when not is_map_key(match, "$text") ->
-        Mongo.find(repo(r), source(r), match, [projection: fields] ++ opts)
+        Mongo.find(repo(r), coll, match, [projection: fields] ++ opts)
 
       {nil, [%{"$match" => match}, %{"$limit" => n}, %{"$project" => fields}]}
       when not is_map_key(match, "$text") ->
-        Mongo.find(repo(r), source(r), match, [projection: fields, limit: n] ++ opts)
+        Mongo.find(repo(r), coll, match, [projection: fields, limit: n] ++ opts)
 
       _ ->
-        Mongo.aggregate(repo(r), source(r), p, opts)
+        Mongo.aggregate(repo(r), coll, p, opts)
     end
   end
 
@@ -351,7 +356,7 @@ defmodule AshMongoDB.DataLayer do
       {p, extra} = Pipeline.read(q)
 
       with :ok <- check_lock(q),
-           decode = &Document.load(r, &1, extra) do
+           decode = &Collection.tag(Document.load(r, &1, extra), q) do
         if q.lock do
           with {:ok, docs} <- fetch(r, p, q),
                :ok <- lock_rows(q, docs),
@@ -411,7 +416,7 @@ defmodule AshMongoDB.DataLayer do
       for {guard, op} <- [{%{"$exists" => false}, "$set"}, {true, "$unset"}] do
         case Mongo.update_many(
                repo(r),
-               source(r),
+               Collection.source(r, q),
                Map.put(sel, marker, guard),
                %{op => %{marker => true}},
                opts(r, q)
@@ -460,17 +465,26 @@ defmodule AshMongoDB.DataLayer do
 
   defp aggregate_query(q), do: {:ok, q}
 
+  defp lateral_source(q, src, parents) do
+    case parents |> Enum.map(&Ash.Resource.get_metadata(&1, :mongo_collection)) |> Enum.uniq() do
+      [] -> q
+      [key] -> Map.put(q, :lateral_source, {src, key})
+      _ -> raise ArgumentError, "mixed parent collections in lateral join"
+    end
+  end
+
   @impl Ash.DataLayer
   def run_query_with_lateral_join(q, parents, r, path) do
     Operation.run(r, :lateral, fn ->
       {src, p, extra} = Pipeline.lateral(q, parents, path)
 
       with :ok <- check_lock(q),
-           {:ok, docs} <- fetch(src, p, q),
+           {:ok, docs} <- fetch(src, p, lateral_source(q, src, parents)),
            :ok <- lock_rows(q, docs) do
         {:ok,
          Enum.map(docs, fn doc ->
            Document.load(r, doc, extra)
+           |> Collection.tag(q)
            |> Map.put(:__lateral_join_source__, Document.primary_key(src, doc["__ash_source"]))
          end)}
       end
@@ -481,7 +495,7 @@ defmodule AshMongoDB.DataLayer do
   def run_aggregate_query_with_lateral_join(q, aggs, parents, _r, path) do
     Operation.run(q.resource, :lateral_aggregate, fn ->
       {src, p, _} = Pipeline.lateral(q, parents, path)
-      aggregate_results(src, q, p, aggs)
+      aggregate_results(src, lateral_source(q, src, parents), p, aggs)
     end)
   end
 
@@ -607,7 +621,7 @@ defmodule AshMongoDB.DataLayer do
         atomic(r, fn ->
           :ok = Integrity.check(r, c, d)
 
-          with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
+          with {:ok, _} <- Mongo.insert_one(repo(r), Collection.source(r, c), d, opts(r, c)),
                do: {:ok, WriteResult.load(r, op, nil, d, c)}
         end)
 
@@ -615,7 +629,7 @@ defmodule AshMongoDB.DataLayer do
         atomic(r, fn -> Temporal.insert(r, c, d, op) end)
 
       true ->
-        with {:ok, _} <- Mongo.insert_one(repo(r), source(r), d, opts(r, c)),
+        with {:ok, _} <- Mongo.insert_one(repo(r), Collection.source(r, c), d, opts(r, c)),
              do: {:ok, WriteResult.load(r, op, nil, d, c)}
     end
   end
@@ -655,7 +669,7 @@ defmodule AshMongoDB.DataLayer do
               # Apply ICU only to identity lookup. Guards and expressions retain binary semantics.
               case Mongo.find_one(
                      repo(r),
-                     source(r),
+                     Collection.source(r, c),
                      match,
                      [projection: %{"_id" => 1}, collation: collation] ++ opts(r, c)
                    ) do
@@ -752,7 +766,7 @@ defmodule AshMongoDB.DataLayer do
     with {:ok, res} <-
            Mongo.find_one_and_update(
              repo(r),
-             source(r),
+             Collection.source(r, c),
              match,
              update,
              [upsert: true, return_document: :before, collation: collation] ++ opts(r, c)
@@ -850,9 +864,9 @@ defmodule AshMongoDB.DataLayer do
   defp observed(_, _, _, error), do: error
 
   defp same_tenant(cs) do
-    if length(Enum.uniq_by(cs, & &1.to_tenant)) <= 1,
+    if length(Enum.uniq_by(cs, &{&1.to_tenant, Collection.key(&1)})) <= 1,
       do: :ok,
-      else: {:error, ArgumentError.exception("mixed tenant batch")}
+      else: {:error, ArgumentError.exception("mixed tenant batch or collection")}
   end
 
   defp create_batch(_, [], _), do: {:ok, []}
@@ -895,7 +909,8 @@ defmodule AshMongoDB.DataLayer do
         pipeline = [%{"$match" => %{"$or" => matches}}]
 
         with {:ok, before} <- fetch(r, pipeline, hd(cs)),
-             {:ok, _} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))) do
+             {:ok, _} <-
+               Mongo.update(repo(r), Collection.source(r, hd(cs)), updates, opts(r, hd(cs))) do
           previous = Map.new(before, &{Map.take(&1, fields), &1})
 
           {:ok,
@@ -907,7 +922,8 @@ defmodule AshMongoDB.DataLayer do
            end)}
         end
       else
-        with {:ok, res} <- Mongo.update(repo(r), source(r), updates, opts(r, hd(cs))) do
+        with {:ok, res} <-
+               Mongo.update(repo(r), Collection.source(r, hd(cs)), updates, opts(r, hd(cs))) do
           inserts = length(res.upserted_ids || [])
 
           Operation.counts(r, :upsert, %{
@@ -947,7 +963,8 @@ defmodule AshMongoDB.DataLayer do
   defp insert_batch(r, cs, o) do
     docs = Enum.map(cs, &document(r, &1))
 
-    with {:ok, _} <- Mongo.insert_many(repo(r), source(r), docs, opts(r, hd(cs))) do
+    with {:ok, _} <-
+           Mongo.insert_many(repo(r), Collection.source(r, hd(cs)), docs, opts(r, hd(cs))) do
       unless o[:return_records?], do: Operation.counts(r, :create, %{inserted: length(docs)})
 
       {:ok,
@@ -1012,7 +1029,7 @@ defmodule AshMongoDB.DataLayer do
 
         _ ->
           with {:ok, res} <-
-                 Mongo.update(repo(r), source(r), updates, opts(r, c))
+                 Mongo.update(repo(r), Collection.source(r, c), updates, opts(r, c))
                  |> Pipeline.translate_error(c.atomics) do
             if o[:return_records?] do
               sel = %{"_id" => %{"$in" => Enum.map(updates, & &1[:q]["_id"])}}
@@ -1167,7 +1184,8 @@ defmodule AshMongoDB.DataLayer do
                end)
 
              with {:ok, originals} <- originals(r, c, chunk, return?),
-                  {:ok, result} <- Mongo.update(repo(r), source(r), updates, opts(r, c)) do
+                  {:ok, result} <-
+                    Mongo.update(repo(r), Collection.source(r, c), updates, opts(r, c)) do
                if return? do
                  {:ok,
                   Enum.zip_with(chunk, originals, fn row, old ->
@@ -1223,7 +1241,12 @@ defmodule AshMongoDB.DataLayer do
 
       true ->
         with {:ok, d} <-
-               Mongo.find_one_and_delete(repo(r), source(r), selector(r, c), opts(r, c)),
+               Mongo.find_one_and_delete(
+                 repo(r),
+                 Collection.source(r, c),
+                 selector(r, c),
+                 opts(r, c)
+               ),
              do: if(d, do: :ok, else: stale(r, c))
     end
   end
@@ -1244,6 +1267,8 @@ defmodule AshMongoDB.DataLayer do
   end
 
   defp write_input(q, c, snapshot?) do
+    key = Collection.combine(Collection.key(q), Collection.key(c))
+    c = if key, do: Ash.Changeset.set_context(c, Collection.context(q.resource, key)), else: c
     c = if q.tenant, do: %{c | to_tenant: q.tenant}, else: c
     at = if snapshot?, do: c.as_of || q.as_of || DateTime.utc_now(), else: q.as_of
     {pipeline, extras} = Pipeline.build(merge_filter(%{q | as_of: at}, c.filter))
@@ -1267,7 +1292,7 @@ defmodule AshMongoDB.DataLayer do
 
     %{
       operation: kind,
-      collection: source(r),
+      collection: Collection.source(r, c),
       selection: pipeline,
       assignments: stages,
       snapshot?: snapshot?,
@@ -1322,7 +1347,8 @@ defmodule AshMongoDB.DataLayer do
              do: {:ok, Enum.map(List.wrap(row), &Bulk.put_metadata(&1, c))}
 
       true ->
-        with {:ok, doc} <- Mongo.find_one_and_delete(repo(r), source(r), match, opts(r, c)) do
+        with {:ok, doc} <-
+               Mongo.find_one_and_delete(repo(r), Collection.source(r, c), match, opts(r, c)) do
           {:ok,
            for(
              d <- List.wrap(doc),
@@ -1339,7 +1365,7 @@ defmodule AshMongoDB.DataLayer do
       tracked_update(r, c, match)
     else
       with {:ok, res} <- modify(r, c, match),
-           do: {:ok, if(res.value, do: Document.load(r, res.value))}
+           do: {:ok, if(res.value, do: Collection.tag(Document.load(r, res.value), c))}
     end
   end
 
@@ -1347,7 +1373,7 @@ defmodule AshMongoDB.DataLayer do
     with {:ok, res} <-
            Mongo.find_one_and_update(
              repo(r),
-             source(r),
+             Collection.source(r, c),
              match,
              changes(r, c),
              [return_document: :before] ++ opts(r, c)
@@ -1401,7 +1427,7 @@ defmodule AshMongoDB.DataLayer do
     with {:ok, res} <-
            Mongo.find_one_and_update(
              repo(r),
-             source(r),
+             Collection.source(r, c),
              guard,
              update,
              [return_document: :before] ++ opts(r, c)
@@ -1434,7 +1460,12 @@ defmodule AshMongoDB.DataLayer do
   defp update_expression(r, c, match, keys, left) do
     projection = Map.new(keys, &{&1, 1})
 
-    case Mongo.find_one(repo(r), source(r), match, [projection: projection] ++ opts(r, c)) do
+    case Mongo.find_one(
+           repo(r),
+           Collection.source(r, c),
+           match,
+           [projection: projection] ++ opts(r, c)
+         ) do
       nil ->
         {:ok, nil}
 
@@ -1643,7 +1674,7 @@ defmodule AshMongoDB.DataLayer do
   defp modify(r, c, sel) do
     Mongo.find_one_and_update(
       repo(r),
-      source(r),
+      Collection.source(r, c),
       sel,
       changes(r, c),
       [return_document: :after] ++ opts(r, c)
@@ -1660,9 +1691,10 @@ defmodule AshMongoDB.DataLayer do
   defp mutation(:update, r, c), do: changes(r, c)
 
   defp mutate(update, r, c, sel) when is_list(update) do
-    Mongo.update_many(repo(r), source(r), sel, update, opts(r, c))
+    Mongo.update_many(repo(r), Collection.source(r, c), sel, update, opts(r, c))
     |> Pipeline.translate_error(c.atomics)
   end
 
-  defp mutate(:destroy, r, c, sel), do: Mongo.delete_many(repo(r), source(r), sel, opts(r, c))
+  defp mutate(:destroy, r, c, sel),
+    do: Mongo.delete_many(repo(r), Collection.source(r, c), sel, opts(r, c))
 end

@@ -19,6 +19,13 @@ defmodule AshMongoDB.Integrity do
   def mapping(child, name) do
     rel = Info.relationship(child, name)
     parent = rel.destination
+
+    if Enum.any?(
+         [child, parent],
+         &(Spark.Dsl.Extension.get_opt(&1, [:mongodb], :collections, []) != [])
+       ),
+       do: raise(ArgumentError, "integrity checks require fixed collections")
+
     extra = Spark.Dsl.Extension.get_opt(child, [:mongodb], :reference_fields, [])[name] || []
     pairs = [{rel.source_attribute, rel.destination_attribute} | extra]
     keys = Keyword.values(pairs)

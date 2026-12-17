@@ -116,6 +116,7 @@ defmodule AshMongoDB.Migrations do
   @doc """
   Inspect drift, apply pending snapshots or undo the latest version. Pass `:path` for a custom snapshot directory and `:tenant` for context tenancy. Run outside transactions.
 
+  Select a declared alternate collection with `collection: :photos` for independent migration history.
   Use `dry_run: true` to preview builds and destructive changes without taking a lock or applying snapshots.
 
       AshMongoDB.Migrations.run(Item, :status)
@@ -149,7 +150,7 @@ defmodule AshMongoDB.Migrations do
     driver = Connection.options(r, Map.new(opts))
 
     doc = %{
-      "_id" => DataLayer.source(r),
+      "_id" => AshMongoDB.Collection.resolve(r, opts[:collection]),
       "owner" => Ash.UUID.generate(),
       "started" => DateTime.utc_now()
     }
@@ -221,10 +222,12 @@ defmodule AshMongoDB.Migrations do
   end
 
   defp execute(r, action, opts, repo, driver) do
-    files = snapshots(r, opts)
+    coll = AshMongoDB.Collection.resolve(r, opts[:collection])
+    owner = if coll == DataLayer.source(r), do: inspect(r), else: inspect(r) <> ":" <> coll
+    files = Enum.map(snapshots(r, opts), &%{&1 | collection: coll})
 
     applied =
-      Mongo.find(repo, @history, %{"resource" => inspect(r)}, driver)
+      Mongo.find(repo, @history, %{"resource" => owner}, driver)
       |> Enum.sort_by(& &1["version"])
 
     unless Enum.map(applied, & &1["checksum"]) ==
@@ -236,10 +239,9 @@ defmodule AshMongoDB.Migrations do
 
     case {action, opts[:dry_run]} do
       {direction, true} when direction in [:up, :down] ->
-        preview(direction, r, repo, driver, plans, applied)
+        preview(direction, coll, repo, driver, plans, applied)
 
       {:status, _} ->
-        coll = DataLayer.source(r)
         current = live(repo, coll, driver)
         expected = Enum.at(files, length(applied) - 1) || %{}
         expected = if applied == [], do: %{}, else: expected
@@ -276,7 +278,7 @@ defmodule AshMongoDB.Migrations do
             driver,
             old[:validator],
             file[:validator],
-            fn -> up(r, repo, driver, file, old.indexes, owned) end
+            fn -> up(owner, repo, driver, file, old.indexes, owned) end
           )
         end)
 
@@ -307,9 +309,7 @@ defmodule AshMongoDB.Migrations do
       (not is_nil(old[:validator]) and is_nil(file[:validator]))
   end
 
-  defp preview(direction, r, repo, driver, plans, applied) do
-    collection = DataLayer.source(r)
-
+  defp preview(direction, collection, repo, driver, plans, applied) do
     {steps, owned} =
       case direction do
         :up ->
@@ -424,13 +424,13 @@ defmodule AshMongoDB.Migrations do
     end
   end
 
-  defp up(r, repo, opts, file, previous, owned) do
+  defp up(owner, repo, opts, file, previous, owned) do
     removed = previous -- file.indexes
     created = change(repo, file.collection, opts, removed, file.indexes, owned)
 
     entry = %{
-      "_id" => "#{inspect(r)}:#{file.version}",
-      "resource" => inspect(r),
+      "_id" => "#{owner}:#{file.version}",
+      "resource" => owner,
       "version" => file.version,
       "checksum" => hash(file),
       "created" => Enum.map(created, fn {name, sig} -> %{"name" => name, "signature" => sig} end)

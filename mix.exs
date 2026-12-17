@@ -39,6 +39,7 @@ defmodule AshMongoDB.MixProject do
           ],
           "Connections and testing": [
             AshMongoDB.Connection,
+            AshMongoDB.Collection,
             AshMongoDB.Consistency,
             AshMongoDB.Sandbox
           ],

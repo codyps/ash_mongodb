@@ -149,6 +149,10 @@ defmodule AshMongoDB.Pipeline do
   defp combinations(%{combinations: []}), do: []
 
   defp combinations(%{resource: r, combinations: branches, tenant: tenant} = q) do
+    for {_, branch} <- branches,
+        branch.mongo_collection && branch.mongo_collection != q.mongo_collection,
+        do: raise(ArgumentError, "cannot combine different physical collections")
+
     scope =
       if tenant && Info.multitenancy_strategy(r) == :attribute do
         {m, f, a} = Info.multitenancy_parse_attribute(r)
@@ -189,7 +193,7 @@ defmodule AshMongoDB.Pipeline do
           %{"$unwind" => "$ids"},
           %{
             "$lookup" => %{
-              "from" => DataLayer.source(r),
+              "from" => AshMongoDB.Collection.source(r, q),
               "localField" => "ids._id",
               "foreignField" => "_id",
               "as" => "rows"
@@ -205,13 +209,13 @@ defmodule AshMongoDB.Pipeline do
 
   # Branches retain the source row for outer filters, ordering and calculations.
   # Track membership separately so repeated rows on one side cannot fake an intersection.
-  defp union_stages(%{resource: r, as_of: at, combinations: [{:base, base} | rest]}, scope) do
+  defp union_stages(%{resource: r, as_of: at, combinations: [{:base, base} | rest]} = q, scope) do
     start = branch_stages(base, at)
     key_fields = Enum.map(branch_keys(base), &("$" <> &1))
 
     Enum.reduce(rest, scope ++ start, fn {op, branch}, left ->
       right = scope ++ branch_stages(branch, at)
-      collection = DataLayer.source(r)
+      collection = AshMongoDB.Collection.source(r, q)
 
       if op == :union_all do
         left ++ [%{"$unionWith" => %{coll: collection, pipeline: right}}]
@@ -1456,7 +1460,11 @@ defmodule AshMongoDB.Pipeline do
       end)
 
     stage =
-      Map.merge(fields, %{"from" => DataLayer.source(dest), "as" => key, "pipeline" => pipeline})
+      Map.merge(fields, %{
+        "from" => AshMongoDB.Collection.source(dest, rel),
+        "as" => key,
+        "pipeline" => pipeline
+      })
 
     # Capturing $$ROOT forces the whole parent document into the lookup even
     # when the child only needs the indexed localField/foreignField pair.

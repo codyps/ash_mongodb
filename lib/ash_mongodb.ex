@@ -321,7 +321,7 @@ defmodule AshMongoDB do
       opts = get_in(query.context, [:data_layer, :mongo_read_options]) || []
 
       cmd =
-        [aggregate: DataLayer.source(r), pipeline: stages, cursor: %{}] ++
+        [aggregate: AshMongoDB.Collection.source(r, query), pipeline: stages, cursor: %{}] ++
           Keyword.take(opts, [:hint, :comment])
 
       Mongo.command(

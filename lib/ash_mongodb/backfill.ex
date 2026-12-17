@@ -13,7 +13,7 @@ defmodule AshMongoDB.Backfill do
   [MongoDB conversion rules](https://www.mongodb.com/docs/manual/reference/operator/aggregation/convert/)
   and can lose precision. Back up first. Invalid conversions stop the run.
   """
-  alias AshMongoDB.{Connection, DataLayer, DocumentMigration, Migrations}
+  alias AshMongoDB.{Connection, DocumentMigration, Migrations}
   alias Ash.Resource.Info
   @history "__ash_document_migrations"
   @typedoc "Progress for this call. Re-run with the same files to resume."
@@ -35,6 +35,7 @@ defmodule AshMongoDB.Backfill do
       Keyword.validate!(opts, [
         :path,
         :tenant,
+        :collection,
         dry_run: false,
         batch_size: 500,
         max_batches: :infinity
@@ -54,7 +55,7 @@ defmodule AshMongoDB.Backfill do
 
     ctx = %{
       repo: Connection.repo(r),
-      coll: DataLayer.source(r),
+      coll: AshMongoDB.Collection.resolve(r, opts[:collection]),
       db: db,
       size: opts[:batch_size],
       max: opts[:max_batches]

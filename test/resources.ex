@@ -15,6 +15,8 @@ defmodule TestDomain do
     resource(Entry)
     resource(TenantItem)
     resource(Organization)
+    resource(PolyNote)
+    resource(Photo)
     resource(ScopedItem)
     resource(ArchivedAuthor)
     resource(AuditItem)
@@ -1063,6 +1065,60 @@ defmodule Organization do
       require_atomic?(false)
       primary?(true)
       change({AshMongoDB.Tenants.Lifecycle, resources: [TenantItem], attribute: :id})
+    end
+  end
+end
+
+defmodule Photo do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("photos")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+  end
+
+  relationships do
+    has_many :notes, PolyNote do
+      destination_attribute(:owner_id)
+      relationship_context(%{data_layer: %{mongo_collection: :photos}})
+    end
+  end
+
+  actions do
+    defaults([:read, :create])
+  end
+end
+
+defmodule PolyNote do
+  use Ash.Resource, domain: TestDomain, data_layer: AshMongoDB.DataLayer
+
+  mongodb do
+    repo(TestRepo)
+    collection("notes")
+    collections(posts: "post_notes", photos: "photo_notes")
+  end
+
+  attributes do
+    attribute(:id, :integer, primary_key?: true, allow_nil?: false, public?: true)
+    attribute(:body, :string, public?: true)
+    attribute(:owner_id, :uuid, public?: true)
+  end
+
+  identities do
+    identity(:unique_body, [:body])
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :destroy])
+
+    update :update do
+      primary?(true)
+      accept([:body])
     end
   end
 end

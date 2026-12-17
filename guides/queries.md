@@ -290,3 +290,41 @@ the expressions that compute new values. A true `snapshot?` means that the
 adapter reads the targets inside a transaction. These previews omit action
 authorization, hooks and runtime batching. Keep them private because stages
 can contain literal inputs.
+
+## Route a polymorphic resource
+
+Declare a default collection and trusted alternatives in the resource.
+
+```elixir
+mongodb do
+  repo MyApp.Mongo
+  collection "notes"
+  collections photos: "photo_notes", posts: "post_notes"
+end
+```
+
+Select the collection in trusted application code. Use separate migrations
+for each physical collection. The same migration files are reused.
+
+```elixir
+AshMongoDB.Migrations.run(Note, :up, collection: :photos)
+ctx = AshMongoDB.Collection.context(Note, :photos)
+note = Ash.create!(Note, %{body: "hello"}, context: ctx)
+Ash.update!(note, %{body: "edited"})
+Ash.read!(Note, context: ctx)
+```
+
+On an owning resource, use Ash's relationship context for loads and joins.
+
+```elixir
+has_many :notes, MyApp.Note do
+  destination_attribute :owner_id
+  relationship_context %{data_layer: %{mongo_collection: :photos}}
+end
+```
+
+The record's metadata remembers the alias for updates and deletes. Supply
+the context again for a new query by ID. Do not mix aliases in one write batch
+or treat aliases as authorization. Use fixed collections for transactional
+reference enforcement. Resource-only administration helpers target the default
+unless they explicitly accept a collection option.

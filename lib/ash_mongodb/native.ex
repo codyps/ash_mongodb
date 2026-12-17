@@ -321,8 +321,10 @@ defmodule AshMongoDB.Native do
   def stages(%{combinations: [_ | _]}),
     do: raise(ArgumentError, "search cannot be combined with set operations")
 
-  def stages(%{resource: r, search: {:graph, relation, kind, opts}}),
-    do: AshMongoDB.Graph.build(r, relation, kind, opts)
+  def stages(%{resource: r, search: {:graph, relation, kind, opts}} = q) do
+    [first, lookup | rest] = AshMongoDB.Graph.build(r, relation, kind, opts)
+    [first, put_in(lookup, ["$graphLookup", "from"], AshMongoDB.Collection.source(r, q)) | rest]
+  end
 
   def stages(%{resource: r, search: {:radius, field, center, metres}}),
     do: [
@@ -395,7 +397,7 @@ defmodule AshMongoDB.Native do
     Stream.flat_map([nil], fn _ ->
       case Mongo.aggregate(
              Connection.repo(r),
-             DataLayer.source(r),
+             AshMongoDB.Collection.source(r, compiled),
              pipeline,
              opts ++ Connection.options(r, q)
            ) do
@@ -405,7 +407,7 @@ defmodule AshMongoDB.Native do
         stream ->
           Stream.map(
             %{stream | opts: Keyword.delete(stream.opts, :max_time)},
-            &Document.load(r, &1, extras)
+            &AshMongoDB.Collection.tag(Document.load(r, &1, extras), compiled)
           )
       end
     end)

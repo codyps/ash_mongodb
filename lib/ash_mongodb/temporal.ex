@@ -53,7 +53,7 @@ defmodule AshMongoDB.Temporal do
     guard =
       :crypto.hash(
         :sha256,
-        :erlang.term_to_binary({DataLayer.source(r), match}, [:deterministic])
+        :erlang.term_to_binary({AshMongoDB.Collection.source(r, c), match}, [:deterministic])
       )
       |> Base.encode16()
 
@@ -120,7 +120,7 @@ defmodule AshMongoDB.Temporal do
              {:ok, _} <-
                Mongo.insert_one(
                  Connection.repo(r),
-                 DataLayer.source(r),
+                 AshMongoDB.Collection.source(r, c),
                  Map.delete(doc, "_id"),
                  Connection.options(r, c)
                ),
@@ -139,7 +139,7 @@ defmodule AshMongoDB.Temporal do
          {:ok, %{deleted_count: 1}} <-
            Mongo.delete_one(
              Connection.repo(r),
-             DataLayer.source(r),
+             AshMongoDB.Collection.source(r, c),
              selector,
              Connection.options(r, c)
            ) do
