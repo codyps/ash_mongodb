@@ -35,6 +35,22 @@ defmodule GraphGeoTest do
     end
   end
 
+  test "projected nodes retain their own IDs and depth before and after filtering" do
+    root = Ash.create!(Folder, %{})
+    child = Ash.create!(Folder, %{parent_id: root.id})
+    leaf = Ash.create!(Folder, %{parent_id: child.id})
+    query = Native.descendants(Folder, :children, from: root.id) |> Ash.Query.select([:id])
+    assert {:ok, stages} = AshMongoDB.pipeline(query)
+    assert %{"$project" => %{"_id" => "$__ash_nodes._id"}} = List.last(stages)
+
+    assert Enum.sort_by(Ash.read!(query), & &1.calculations.depth)
+           |> Enum.map(&{&1.id, &1.calculations.depth}) == [{child.id, 1}, {leaf.id, 2}]
+
+    filtered = Ash.Query.filter(query, parent_id == ^child.id)
+    assert [row] = Ash.read!(filtered)
+    assert {row.id, row.calculations.depth} == {leaf.id, 2}
+  end
+
   test "GeoJSON collections and validation" do
     line = %{type: "LineString", coordinates: [[0, 0], [1, 1]]}
 

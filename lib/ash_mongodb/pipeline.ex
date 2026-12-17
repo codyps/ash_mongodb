@@ -268,7 +268,14 @@ defmodule AshMongoDB.Pipeline do
         else: Enum.map(Info.attributes(q.resource), & &1.name)
 
     keys = Enum.map(fields, &Document.field(q.resource, &1)) ++ Enum.map(extras, &elem(&1, 0))
-    {p ++ [%{"$project" => Map.new(keys, &{&1, 1})}], extras}
+    projection = Map.new(keys, &{&1, 1})
+
+    stages =
+      if match?({:graph, _, _, _}, q.search),
+        do: AshMongoDB.Graph.project(p, projection),
+        else: p ++ [%{"$project" => projection}]
+
+    {stages, extras}
   end
 
   def lateral(q, parents, path),

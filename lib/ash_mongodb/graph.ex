@@ -46,6 +46,8 @@ defmodule AshMongoDB.Graph do
       end
 
     root = Document.identity(r, %{pk => id})
+    exclude_root = %{"_id" => %{"$ne" => root}}
+    restrict = if restrict == %{}, do: exclude_root, else: %{"$and" => [restrict, exclude_root]}
 
     [
       %{"$match" => %{"_id" => %{"$eq" => root}}},
@@ -58,7 +60,7 @@ defmodule AshMongoDB.Graph do
           "maxDepth" => depth - 1,
           "as" => "__ash_nodes",
           "depthField" => "__ash_depth",
-          "restrictSearchWithMatch" => %{"$and" => [restrict, %{"_id" => %{"$ne" => root}}]}
+          "restrictSearchWithMatch" => restrict
         }
       },
       %{"$unwind" => "$__ash_nodes"},
@@ -66,4 +68,28 @@ defmodule AshMongoDB.Graph do
       %{"$set" => %{"__ash_depth" => %{"$add" => ["$__ash_depth", 1]}}}
     ]
   end
+
+  # With no following filter, sort or calculation we can read the chosen
+  # fields straight from each unwound node without rebuilding the whole row.
+  @doc false
+  def project(
+        [
+          match,
+          %{"$graphLookup" => _} = graph,
+          %{"$unwind" => "$__ash_nodes"} = unwind,
+          %{"$replaceWith" => "$__ash_nodes"},
+          %{"$set" => %{"__ash_depth" => _}}
+        ],
+        fields
+      ) do
+    projection =
+      Map.new(fields, fn
+        {"__ash_depth", _} -> {"__ash_depth", %{"$add" => ["$__ash_nodes.__ash_depth", 1]}}
+        {field, _} -> {field, "$__ash_nodes." <> field}
+      end)
+
+    [match, graph, unwind, %{"$project" => projection}]
+  end
+
+  def project(pipeline, fields), do: pipeline ++ [%{"$project" => fields}]
 end
