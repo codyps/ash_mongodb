@@ -2,15 +2,34 @@ defmodule AshMongoDB.Document do
   @moduledoc false
   alias Ash.Resource.Info
 
-  def field(r, name) when not is_struct(name, Ash.Resource.Attribute) do
-    attr = Info.attribute(r, name) || raise ArgumentError, "unknown attribute #{inspect(name)}"
-    field(r, attr)
-  end
-
   def field(r, %Ash.Resource.Attribute{} = a) do
     if a.primary_key? and Info.primary_key(r) == [a.name] and not Info.temporal?(r),
       do: "_id",
       else: to_string(a.source || a.name)
+  end
+
+  def field(r, name) do
+    attr = Info.attribute(r, name) || raise ArgumentError, "unknown attribute #{inspect(name)}"
+    field(r, attr)
+  end
+
+  # A complete create candidate already has all attributes. Encode directly
+  # from the resource definitions, including source aliases and defaults.
+  def dump_record(r, record) do
+    doc =
+      Map.new(Info.attributes(r), fn a ->
+        {field(r, a), encode(a, Map.fetch!(record, a.name))}
+      end)
+
+    case Info.primary_key(r) do
+      [key] ->
+        if Info.temporal?(r) or is_nil(Map.fetch!(record, key)),
+          do: Map.put(doc, "_id", identity(r, record)),
+          else: doc
+
+      _ ->
+        Map.put(doc, "_id", identity(r, record))
+    end
   end
 
   # Keep composite fields individually addressable. A fixed key order also

@@ -639,7 +639,8 @@ defmodule AshMongoDB.Pipeline do
   end
 
   defp nullable(v), do: %{"$ifNull" => [v, nil]}
-  # An existence check only needs evidence of one match, never the child document.
+  # For multi-hop traversals pass only a marker back to the previous hop.
+  # A single hop already stops with $limit and needs no extra projection.
   @exists_marker [
     %{"$limit" => 1},
     %{"$project" => %{"_id" => 0, "matched" => %{"$literal" => true}}}
@@ -679,7 +680,7 @@ defmodule AshMongoDB.Pipeline do
     do: expr(r, hydrate(r, c.module.expression(c.opts, c.context)))
 
   defp expr(r, %Exists{related?: false, resource: dest, expr: e}) do
-    {steps, k} = unrelated(r, dest, filter(dest, e) ++ @exists_marker)
+    {steps, k} = unrelated(r, dest, filter(dest, e) ++ [%{"$limit" => 1}])
     {steps, %{"$gt" => [%{"$size" => "$" <> k}, 0]}}
   end
 
@@ -705,7 +706,7 @@ defmodule AshMongoDB.Pipeline do
     {steps, key} =
       if length(hops) > 1 and not correlated?(tail),
         do: exists_join(r, hops, tail),
-        else: join(r, hops, tail ++ @exists_marker)
+        else: join(r, hops, tail ++ [%{"$limit" => 1}])
 
     {steps, %{"$gt" => [%{"$size" => "$" <> key}, 0]}}
   end

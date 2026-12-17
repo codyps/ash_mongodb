@@ -574,10 +574,9 @@ defmodule AshMongoDB.DataLayer do
          )}
       end)
 
-    record = struct!(record, values)
+    record = if values == [], do: record, else: struct!(record, values)
 
-    Document.dump(r, Map.take(record, Enum.map(Info.attributes(r), & &1.name)))
-    |> Map.put("_id", Document.identity(r, record))
+    Document.dump_record(r, record)
     |> AshMongoDB.Versioning.stamp(r)
   end
 
