@@ -47,7 +47,7 @@ mix deps.get
 mix test --cover
 ```
 
-For an existing test replica set, set `MONGODB_URL` instead. Its default is `mongodb://127.0.0.1:27019/ash_test?replicaSet=rs0`. Inspect the complete example resources in [test/resources.exs](test/resources.exs) and the working queries in [test/data_layer_test.exs](test/data_layer_test.exs).
+For an existing test replica set, set `MONGODB_URL` instead. Its default is `mongodb://127.0.0.1:27019/ash_test?replicaSet=rs0`. Inspect the complete example resources in [test/resources.ex](test/resources.ex) and the working queries in [test/data_layer_test.exs](test/data_layer_test.exs).
 
 ## Use in an application
 
@@ -103,7 +103,7 @@ See [integration examples](test/parity_test.exs) for the following features.
 * Use `exists(Post, likes == parent(score))` for an unrelated resource, or `Ash.Query.aggregate(:matches, :count, Post, query: [filter: expr(likes == parent(score))])` to count matches. Implement `AshMongoDB.CustomAggregate.accumulator/2` to supply a trusted MongoDB `$group` accumulator.
 
 * Relationship `exists()` compiles to `$lookup` pipelines, including nested and many-to-many relationships within a topology. Direct to-many comparisons support either operand, nested paths and independent paths such as `posts.likes < following.score`. Independent paths match when any pair satisfies the comparison. Use `exists(posts, likes > 5 and published)` when several predicates must match the same post. To-one paths also support direct references such as `author.score < likes`. Index foreign join keys. For multi-hop existence checks with no parent references in the terminal predicate, each hop stops at the first qualifying descendant and passes back a small marker. Correlated predicates keep their original parent scope.
-* Aggregate `join_filter` predicates apply at the specified hop. For example, use `join_filter [:posts], expr(likes > parent(score))` to compare each post against its author. An Ash manual relationship can implement `AshMongoDB.ManualRelationship` and return an equivalent Ash expression from `mongo_filter/1`. See `HighPosts` in [test/resources.exs](test/resources.exs). Ash uses `load/3` to load the records and MongoDB uses the expression for joins.
+* Aggregate `join_filter` predicates apply at the specified hop. For example, use `join_filter [:posts], expr(likes > parent(score))` to compare each post against its author. An Ash manual relationship can implement `AshMongoDB.ManualRelationship` and return an equivalent Ash expression from `mongo_filter/1`. See `HighPosts` in [test/resources.ex](test/resources.ex). Ash uses `load/3` to load the records and MongoDB uses the expression for joins.
 * Count, sum, min, max, average, first, list and exists use aggregation pipelines. Expression calculations can be loaded, filtered and sorted. Offset and keyset paging use Ash's page API. Use a keyset-only action when you want cursor paging from the first page.
 * Single and bulk upserts support primary keys, attribute identities, partial identities and nullable keys. Provision matching unique indexes before accepting writes.
 * Bulk create uses transactional `insert_many` per Ash batch. Insert expressions supplied with `atomic_set` are evaluated by Ash against the same candidate before insertion. Use `Ash.transaction/2` for an explicit outer transaction. Keep all transactional work in the same process and topology.
@@ -344,7 +344,7 @@ See the [reproducible benchmarks](bench/README.md) for AshPostgres and Ash ETS c
 
 ## Native MongoDB queries and streams
 
-Use `AshMongoDB.ObjectId` with `default: &Mongo.object_id/0` for a BSON primary key. It accepts 24-character hexadecimal IDs and returns BSON structs. Use `AshMongoDB.Point` for GeoJSON points, including coordinate tuples in longitude, latitude order. See [the Place resource](test/resources.exs) for text and 2dsphere indexes.
+Use `AshMongoDB.ObjectId` with `default: &Mongo.object_id/0` for a BSON primary key. It accepts 24-character hexadecimal IDs and returns BSON structs. Use `AshMongoDB.Point` for GeoJSON points, including coordinate tuples in longitude, latitude order. See [the Place resource](test/resources.ex) for text and 2dsphere indexes.
 
 ```elixir
 alias AshMongoDB.Native

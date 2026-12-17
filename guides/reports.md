@@ -4,7 +4,7 @@ See the [MongoDB manual on geospatial queries](https://www.mongodb.com/docs/manu
 
 ## Native MongoDB queries and streams
 
-Use `AshMongoDB.ObjectId` with `default: &Mongo.object_id/0` for a BSON primary key. It accepts 24-character hexadecimal IDs and returns BSON structs. Use `AshMongoDB.Point` for GeoJSON points, including coordinate tuples in longitude, latitude order. See [the Place resource](https://github.com/codyps/ash_mongodb/blob/main/test/resources.exs) for text and 2dsphere indexes.
+Use `AshMongoDB.ObjectId` with `default: &Mongo.object_id/0` for a BSON primary key. It accepts 24-character hexadecimal IDs and returns BSON structs. Use `AshMongoDB.Point` for GeoJSON points, including coordinate tuples in longitude, latitude order. See [the Place resource](https://github.com/codyps/ash_mongodb/blob/main/test/resources.ex) for text and 2dsphere indexes.
 
 ```elixir
 alias AshMongoDB.Native
