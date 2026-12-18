@@ -24,42 +24,76 @@ defmodule AshMongoDB.WriteVisibility do
         do: [],
         else: Info.protected_fields(r)
 
-    for a <- Info.attributes(r), reduce: %{} do
-      mask ->
-        cond do
-          a.primary_key? ->
-            mask
+    missing = protected -- Map.keys(decisions)
+    fallback = resolve_missing(record, c, missing)
+    decisions = Map.merge(decisions, fallback)
 
-          not selected?(a, c.select) ->
-            Map.put(mask, a.name, %Ash.NotLoaded{field: a.name, resource: r, type: :attribute})
+    mask =
+      for a <- Info.attributes(r), reduce: %{} do
+        mask ->
+          cond do
+            a.primary_key? ->
+              mask
 
-          Map.get(decisions, a.name, a.name not in protected) ->
-            mask
+            not selected?(a, c.select) ->
+              Map.put(mask, a.name, %Ash.NotLoaded{field: a.name, resource: r, type: :attribute})
 
-          true ->
-            Map.put(mask, a.name, %Ash.ForbiddenField{field: a.name, type: :attribute})
-        end
+            Map.get(decisions, a.name, a.name not in protected) ->
+              mask
+
+            true ->
+              Map.put(mask, a.name, %Ash.ForbiddenField{field: a.name, type: :attribute})
+          end
+      end
+
+    {mask, Map.take(mask, missing)}
+  end
+
+  # Ash 3.42's heterogeneous update_many path does not attach field
+  # calculations. Ask the authorizer using the actual action and actor.
+  # Only a positive decision may restore a protected field.
+  defp resolve_missing(_, _, []), do: %{}
+
+  defp resolve_missing(%r{} = record, c, fields) do
+    actor = get_in(c.context, [:private, :actor])
+
+    with true <- get_in(c.context, [:private, :authorize?]),
+         true <-
+           Enum.all?(Info.authorizers(r), &function_exported?(&1, :evaluate_field_policies, 3)),
+         {:ok, decisions} <-
+           Ash.Authorizer.evaluate_field_policies(c, fields,
+             actor: actor,
+             tenant: c.tenant,
+             domain: c.domain
+           ) do
+      Map.new(decisions, fn
+        {field, {:filter, expr}} ->
+          {field, evaluate(Ash.Expr.fill_template(expr, actor: actor, tenant: c.tenant), record)}
+
+        {field, value} ->
+          {field, value == true}
+      end)
+    else
+      _ -> %{}
     end
+  rescue
+    _ -> %{}
   end
 
   defp selected?(a, nil), do: a.always_select? || a.select_by_default?
   defp selected?(a, selection), do: a.always_select? || a.name in selection
 
-  defp visible?(%{module: Ash.Resource.Calculation.Expression, opts: opts}, %r{} = record) do
-    case opts[:expr] do
-      true ->
-        true
+  defp visible?(%{module: Ash.Resource.Calculation.Expression, opts: opts}, record),
+    do: evaluate(opts[:expr], record)
 
-      false ->
-        false
+  defp visible?(_, _), do: false
 
-      expr ->
-        Ash.Expr.eval(expr, resource: r, record: record, unknown_on_unknown_refs?: true) ==
-          {:ok, true}
-    end
+  defp evaluate(value, _) when is_boolean(value), do: value
+
+  defp evaluate(expr, %r{} = record) do
+    Ash.Expr.eval(expr, resource: r, record: record, unknown_on_unknown_refs?: true) ==
+      {:ok, true}
   rescue
     _ -> false
   end
-
-  defp visible?(_, _), do: false
 end

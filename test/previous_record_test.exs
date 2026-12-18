@@ -251,4 +251,42 @@ defmodule PreviousRecordTest do
     destroyed = Ash.destroy!(writer, [return_destroyed?: true] ++ @auth)
     refute_bytes(destroyed, ["denied-guard", "denied-admin", "denied-condition"])
   end
+
+  test "heterogeneous updates scrub each result and can change visibility independently" do
+    first = Ash.create!(AuditItem, @old, authorize?: false)
+    second = Ash.create!(AuditItem, @old, authorize?: false)
+
+    rows =
+      Ash.update_many!(
+        [
+          {first.id, %{value: 2, guarded: "never-first"}},
+          {second.id, %{value: 3, guarded: "never-second"}}
+        ],
+        AuditItem,
+        :update,
+        [strategy: :atomic] ++ @bulk
+      ).records
+
+    assert [allowed, denied] = Enum.sort_by(rows, & &1.value)
+    assert %Ash.ForbiddenField{} = denied.conditional
+    assert %Ash.ForbiddenField{} = allowed.guarded
+    assert previous_record(allowed).conditional == "denied-condition"
+    assert %Ash.ForbiddenField{} = previous_record(denied).conditional
+    refute_bytes(allowed, ["denied-guard", "denied-admin", "never-first"])
+    refute_bytes(denied, ["denied-guard", "denied-admin", "denied-condition", "never-second"])
+  end
+
+  test "a policy whose deciding attribute is excluded cannot stash forbidden values" do
+    row = Ash.create!(AuditItem, @old, authorize?: false)
+
+    result =
+      row
+      |> Ash.Changeset.for_update(:update, %{conditional: "denied-next"}, @auth)
+      |> Ash.Changeset.select([:conditional])
+      |> Ash.update!(@auth)
+
+    assert %Ash.ForbiddenField{} = result.conditional
+    assert %Ash.ForbiddenField{} = previous_record(result).conditional
+    refute_bytes(result, ["denied-guard", "denied-admin", "denied-condition", "old-sensitive"])
+  end
 end

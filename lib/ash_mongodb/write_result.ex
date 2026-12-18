@@ -63,12 +63,15 @@ defmodule AshMongoDB.WriteResult do
   def load(r, operation, before, current, c, extras \\ []) do
     record = Document.load(r, current || before, extras) |> AshMongoDB.Collection.tag(c)
 
+    {hidden, direct_mask} = AshMongoDB.WriteVisibility.mask(record, c)
+    record = Map.merge(record, direct_mask)
+
     if operation == :update and !track_updates?(r),
       do: record,
-      else: attach(record, r, operation, before, current, c)
+      else: attach(record, r, operation, before, current, c, hidden)
   end
 
-  defp attach(record, r, operation, before, current, c) do
+  defp attach(record, r, operation, before, current, c, hidden) do
     fields =
       for a <- Info.attributes(r),
           key = Document.field(r, a),
@@ -85,7 +88,6 @@ defmodule AshMongoDB.WriteResult do
       end
 
     operation = if operation == :skip, do: :upsert, else: operation
-    hidden = AshMongoDB.WriteVisibility.mask(record, c)
     visible = Enum.reject(fields, &Map.has_key?(hidden, &1.name))
 
     previous = before && snapshot(r, before, c, hidden)
