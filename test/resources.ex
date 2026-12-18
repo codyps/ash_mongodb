@@ -423,6 +423,7 @@ defmodule AuditItem do
 
   attributes do
     uuid_primary_key(:id)
+    attribute(:lookup, :string, public?: true)
     attribute(:secret, :string, public?: true, sensitive?: true)
     attribute(:guarded, :string, public?: true)
     attribute(:conditional, :string, public?: true)
@@ -431,9 +432,25 @@ defmodule AuditItem do
     attribute(:value, :integer, public?: true, source: :stored)
   end
 
+  identities do
+    identity(:lookup_key, [:lookup])
+  end
+
   actions do
     default_accept(:*)
     defaults([:create, :update, :destroy])
+
+    update :promote do
+      change(atomic_update(:value, expr(value + 1)))
+      change(set_attribute(:internal, "revised"))
+    end
+
+    create :higher do
+      upsert?(true)
+      upsert_identity(:lookup_key)
+      upsert_fields([:value, :guarded, :conditional])
+      upsert_condition(expr(value < upsert_conflict(:value)))
+    end
 
     read :read do
       primary?(true)
