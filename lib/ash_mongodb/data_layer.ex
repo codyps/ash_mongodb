@@ -988,7 +988,18 @@ defmodule AshMongoDB.DataLayer do
   @impl Ash.DataLayer
   def update_many(r, stream, o) do
     Operation.run(r, :update_many, fn ->
-      cs = Enum.to_list(stream)
+      # Ash passes the caller's selection separately from each atomic input.
+      cs =
+        case o[:select] do
+          nil ->
+            Enum.to_list(stream)
+
+          fields ->
+            Enum.map(stream, fn c ->
+              selected = if c.select, do: Enum.filter(fields, &(&1 in c.select)), else: fields
+              Ash.Changeset.select(c, selected, replace?: true)
+            end)
+        end
 
       atomic(r, fn ->
         with :ok <- same_tenant(cs) do

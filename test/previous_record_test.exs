@@ -252,6 +252,22 @@ defmodule PreviousRecordTest do
     refute_bytes(destroyed, ["denied-guard", "denied-admin", "denied-condition"])
   end
 
+  test "update_many selection also restricts the raw snapshot" do
+    row = Ash.create!(AuditItem, @old, authorize?: false)
+
+    [updated] =
+      Ash.update_many!(
+        [{row.id, %{value: 2}}],
+        AuditItem,
+        :update,
+        [strategy: :atomic, select: [:value]] ++ @bulk
+      ).records
+
+    assert previous_record(updated).value == 1
+    assert %Ash.NotLoaded{} = previous_record(updated).secret
+    refute_bytes(updated, ["denied-guard", "denied-admin", "denied-condition", "old-sensitive"])
+  end
+
   test "heterogeneous updates scrub each result and can change visibility independently" do
     first = Ash.create!(AuditItem, @old, authorize?: false)
     second = Ash.create!(AuditItem, @old, authorize?: false)
