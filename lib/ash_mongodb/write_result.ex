@@ -4,7 +4,7 @@ defmodule AshMongoDB.WriteResult do
   has no matched or modified rows. A skipped upsert matched a document but
   did not modify it. Nil denotes information the adapter could not observe.
 
-  Use `AshMongoDB.write_result/1` on a returned record. Only selected public, non-sensitive and unprotected attributes can appear in the field list. Configure `previous_values` on the resource to opt into previous values.
+  Use `AshMongoDB.write_result/1` on a returned record. Field lists follow Ash selection and field policies. Sensitive attributes remain accessible to authorized code. Configure `previous_values` on the resource to opt into previous values.
 
   See [MongoDB update results](https://www.mongodb.com/docs/manual/reference/method/db.collection.updateOne/).
   """
@@ -81,13 +81,8 @@ defmodule AshMongoDB.WriteResult do
       end
 
     operation = if operation == :skip, do: :upsert, else: operation
-    protected = Info.protected_fields(r)
-
-    visible =
-      Enum.filter(fields, fn attr ->
-        attr.public? and !attr.sensitive? and attr.name not in protected and
-          (is_nil(c.select) or attr.name in c.select or attr.primary_key?)
-      end)
+    hidden = AshMongoDB.WriteVisibility.mask(record, c)
+    visible = Enum.reject(fields, &Map.has_key?(hidden, &1.name))
 
     allowed = Spark.Dsl.Extension.get_opt(r, [:mongodb], :previous_values, [])
 
@@ -187,7 +182,12 @@ defmodule AshMongoDB.WriteResult do
           _ -> metadata[:bulk_create_index]
         end
 
-      %{result | input_index: index}
+      fields =
+        result.changed_fields &&
+          Enum.filter(result.changed_fields, &Ash.Resource.selected?(record, &1))
+
+      previous = result.previous_values && Map.take(result.previous_values, fields)
+      %{result | input_index: index, changed_fields: fields, previous_values: previous}
     end
   end
 

@@ -81,20 +81,84 @@ defmodule WriteResultTest do
            } = write_result(skip)
   end
 
-  test "previous values are opt-in, use Ash names and exclude hidden fields" do
-    first = Ash.create!(AuditItem, %{secret: "s", guarded: "g", value: 2}, authorize?: false)
-    assert :internal not in write_result(first).changed_fields
+  test "authorization disabled preserves private, sensitive and policy-protected fields" do
+    first =
+      Ash.create!(AuditItem, %{secret: "old-sensitive", guarded: "old-guarded", value: 2},
+        authorize?: false
+      )
+
+    assert :internal in write_result(first).changed_fields
     second = Ash.update!(first, %{secret: "x", guarded: "y", value: 3}, authorize?: false)
 
-    assert %{changed_fields: [:value], previous_values: %{value: 2}} =
-             result = write_result(second)
+    assert write_result(second).previous_values == %{
+             secret: "old-sensitive",
+             guarded: "old-guarded",
+             value: 2
+           }
 
-    assert result.previous_values == %{value: 2}
-    assert is_nil(changed?(second, :secret))
-    assert is_nil(changed?(second, :guarded))
-    third = Ash.update!(second, %{secret: "z"}, authorize?: false)
-    assert changed?(third)
-    assert write_result(third).changed_fields == []
+    assert changed?(second, :secret)
+    assert changed?(second, :guarded)
+    refute inspect(write_result(second)) =~ "old-sensitive"
+  end
+
+  test "field policies are applied before metadata is attached, including conditions on the returned row" do
+    first =
+      Ash.create!(
+        AuditItem,
+        %{
+          secret: "old-sensitive",
+          guarded: "old-forbidden",
+          restricted: "old-restricted",
+          conditional: "old-conditional",
+          value: 1
+        },
+        authorize?: false
+      )
+
+    attrs = %{
+      guarded: "new-forbidden",
+      restricted: "new-restricted",
+      conditional: "new-conditional",
+      secret: "new-sensitive",
+      value: 2
+    }
+
+    row = Ash.update!(first, attrs, actor: %{level: 1, admin: false}, authorize?: true)
+
+    for field <- [:guarded, :restricted, :conditional] do
+      assert %Ash.ForbiddenField{} = Map.fetch!(row, field)
+      assert changed?(row, field) == nil
+      refute field in write_result(row).changed_fields
+    end
+
+    assert write_result(row).previous_values == %{secret: "old-sensitive", value: 1}
+
+    refute_metadata(
+      row,
+      ~w(old-forbidden old-restricted old-conditional new-forbidden new-restricted new-conditional)
+    )
+
+    allowed =
+      Ash.update!(row, %{restricted: "third", conditional: "third"},
+        actor: %{level: 2, admin: true},
+        authorize?: true
+      )
+
+    assert changed?(allowed, :restricted)
+    assert changed?(allowed, :conditional)
+
+    assert write_result(allowed).previous_values == %{
+             restricted: "new-restricted",
+             conditional: "new-conditional"
+           }
+
+    refute_metadata(allowed, ["new-forbidden"])
+  end
+
+  defp refute_metadata(row, values) do
+    for term <- [row.__meta__, row.__metadata__, write_result(row)], value <- values do
+      assert :nomatch == :binary.match(:erlang.term_to_binary(term), value)
+    end
   end
 
   test "updates compare the stored image even when the input is stale" do

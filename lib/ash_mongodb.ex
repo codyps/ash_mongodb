@@ -81,9 +81,8 @@ defmodule AshMongoDB do
   @spec changed?(Ash.Resource.Record.t(), atom()) :: boolean() | nil
   def changed?(record, field) do
     with %{changed_fields: fields} when is_list(fields) <- write_result(record),
-         %{public?: true, sensitive?: false} <-
+         %Ash.Resource.Attribute{} <-
            Ash.Resource.Info.attribute(record.__struct__, field),
-         false <- field in Ash.Resource.Info.protected_fields(record.__struct__),
          true <- Ash.Resource.selected?(record, field) do
       field in fields
     else

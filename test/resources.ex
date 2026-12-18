@@ -419,13 +419,15 @@ defmodule AuditItem do
   mongodb do
     repo(TestRepo)
     collection("audit_items")
-    previous_values([:secret, :guarded, :value, :internal])
+    previous_values([:secret, :guarded, :conditional, :restricted, :value, :internal])
   end
 
   attributes do
     uuid_primary_key(:id)
     attribute(:secret, :string, public?: true, sensitive?: true)
     attribute(:guarded, :string, public?: true)
+    attribute(:conditional, :string, public?: true)
+    attribute(:restricted, :string, public?: true)
     attribute(:internal, :string, default: "hidden")
     attribute(:value, :integer, public?: true, source: :stored)
   end
@@ -451,6 +453,14 @@ defmodule AuditItem do
   end
 
   field_policies do
+    field_policy :conditional do
+      authorize_if(expr(value == ^actor(:level)))
+    end
+
+    field_policy :restricted do
+      authorize_if(actor_attribute_equals(:admin, true))
+    end
+
     field_policy :guarded do
       forbid_if(always())
     end
