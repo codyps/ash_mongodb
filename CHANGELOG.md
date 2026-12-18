@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Use `AshMongoDB.previous_record/1` to read the stored attributes before a tracked write.
+- **Behavior change** — previous values now default to all selected, authorized attributes, including private and sensitive fields. Review logging of extracted maps. Existing `previous_values([...])` lists still limit capture. Use `previous_values([])` to opt out.
+- Changed fields and snapshots follow Ash field policies on the returned record. Reauthorizing a record with `Ash.load/3` also scrubs retained write metadata.
+
 ## 0.4.0
 
 ### Upgrading from 0.3.0

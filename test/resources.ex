@@ -614,6 +614,7 @@ defmodule FastItem do
     shard_key(id: 1)
     validate_documents?(true)
     track_updates?(false)
+    previous_values([])
   end
 
   attributes do

@@ -14,6 +14,7 @@ and [deployment](guides/deployment.md).
 
 ## Unreleased features on main
 
+- [Previous records and field policies on write results](guides/queries.md#read-the-previous-record)
 - [Document migrations, backfills, check constraints, reference audits and tenant provisioning](guides/deployment.md)
 - [Polymorphic collections and relationship routing](guides/queries.md#route-a-polymorphic-resource)
 
@@ -169,7 +170,24 @@ AshMongoDB.bulk_summary(bulk_result)
 
 `%AshMongoDB.WriteResult{}` includes the operation, outcome, change flag, changed fields, per-document matched, modified and deleted counts, and acknowledgement. An insert has zero matches and modifications. Its `inserted_id` is the visible Ash primary key, a map for composite keys. A skipped upsert has one match, zero modifications and `skip_reason: :condition_not_met`. Use `input_index` when Ash supplies a bulk input position. The summary counts only returned records, plus Ash's error count. Outcome totals are `nil` when records are unavailable.
 
-Previous values are disabled by default. Add `previous_values([:score])` inside the resource's `mongodb` block to capture old values of changed attributes. Only allowlist values safe for callers to see. Both field lists and previous values exclude sensitive, nonpublic and policy-protected attributes. A change to a hidden field still affects the overall outcome. Inserts and deletes count visible stored fields as added or removed. Request `return_destroyed?: true` for a single destroy. When Ash reuses the input after a destroy, field details are unavailable.
+### Read the previous record
+
+By default, a tracked update returns the stored attributes from immediately before the write. This works even if the input record was stale.
+
+```elixir
+updated = Ash.update!(counter, %{score: 10}, actor: actor, authorize?: true)
+before = AshMongoDB.previous_record(updated)
+{before.score, updated.score}                         # {4, 10}
+AshMongoDB.write_result(updated).previous_values      # %{score: 4}
+```
+
+The snapshot is an Ash record without loaded relationships or earlier write history. It follows the returned record's field policies, including policies that depend on the new attribute values. Denied attributes become `%Ash.ForbiddenField{}` and unselected attributes become `%Ash.NotLoaded{}`. If the adapter cannot resolve a protected field's visibility, it withholds the previous value. Hidden attributes are omitted from `changed_fields` and `previous_values`. Their changes still count toward the overall outcome.
+
+Private and sensitive attributes remain available to authorized application code. With `authorize?: false`, field policies are bypassed. Ash redacts sensitive attributes when inspecting a record. **Avoid logging the extracted `previous_values` map** because it contains the actual values of visible changed attributes.
+
+To limit capture, set `previous_values([:score])` in the resource's `mongodb` block. The snapshot retains the primary key and the listed visible attributes. Set `previous_values([])` to disable capture. Setting `track_updates?(false)` disables update results altogether.
+
+Matched upserts can return a snapshot even when unchanged or skipped. Inserts and fresh reads have no previous record. Returned atomic bulk deletes include the previous attributes. For a single destroy, request `return_destroyed?: true`. When Ash reuses the input record, the previous record and field details are unavailable.
 
 These results describe the last data-layer write on the returned record. Fresh reads have no write result. If Ash skips an action's data-layer call entirely, the input may retain its prior result. Acknowledgement does not guarantee a later outer transaction commit.
 

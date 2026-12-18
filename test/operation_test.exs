@@ -121,10 +121,11 @@ defmodule OperationTest do
       assert is_nil(AshMongoDB.write_result(row))
     end
 
-    assert false ==
-             AshMongoDB.upsert_changed?(
-               Ash.create!(FastItem, %{id: 1, value: 7}, upsert?: true, upsert_fields: [:value])
-             )
+    upsert = Ash.create!(FastItem, %{id: 1, value: 7}, upsert?: true, upsert_fields: [:value])
+    assert false == AshMongoDB.upsert_changed?(upsert)
+    assert is_nil(AshMongoDB.previous_record(upsert))
+    assert is_nil(AshMongoDB.write_result(upsert).previous_values)
+    assert is_nil(upsert.__meta__.context.ash_mongodb.previous_record)
 
     result = Ash.bulk_update!(FastItem, :bump, %{}, strategy: :atomic, return_records?: true)
     assert [%{value: 8}] = result.records
