@@ -58,6 +58,24 @@ defmodule AshMongoDB do
   defdelegate write_result(record), to: AshMongoDB.WriteResult, as: :get
 
   @doc """
+  Return the stored attributes immediately before a tracked write.
+  Unchanged and returned skipped upserts also have a previous record. Inserts,
+  ordinary reads and writes without an observed previous document return nil.
+
+      updated = Ash.update!(item, %{score: 42})
+      previous = AshMongoDB.previous_record(updated)
+      previous.score
+
+  The snapshot has no loaded relationships or prior write history. Ash field
+  policies and selection apply. Sensitive values are accessible to authorized
+  code. The optional `previous_values` list limits capture to those attributes
+  and the primary key. An empty list disables capture.
+  """
+  @spec previous_record(Ash.Resource.Record.t()) :: Ash.Resource.Record.t() | nil
+  def previous_record(record),
+    do: with(%{} = result <- write_result(record), do: result.previous_record)
+
+  @doc """
   The document outcome, or nil when unavailable. Use this to distinguish an insert from a changed match.
 
       AshMongoDB.outcome(item)

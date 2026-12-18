@@ -419,7 +419,6 @@ defmodule AuditItem do
   mongodb do
     repo(TestRepo)
     collection("audit_items")
-    previous_values([:secret, :guarded, :conditional, :restricted, :value, :internal])
   end
 
   attributes do

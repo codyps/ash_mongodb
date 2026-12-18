@@ -4,7 +4,9 @@ defmodule AshMongoDB.WriteResult do
   has no matched or modified rows. A skipped upsert matched a document but
   did not modify it. Nil denotes information the adapter could not observe.
 
-  Use `AshMongoDB.write_result/1` on a returned record. Field lists follow Ash selection and field policies. Sensitive attributes remain accessible to authorized code. Configure `previous_values` on the resource to opt into previous values.
+  Use `AshMongoDB.write_result/1` on a returned record. Field lists follow Ash selection and field policies. Sensitive attributes remain accessible to authorized code. Use `AshMongoDB.previous_record/1` for the prior attributes.
+  The `previous_values` map contains the old values of visible changed attributes.
+  Both are excluded from inspection. Treat the map as sensitive when logging it separately.
 
   See [MongoDB update results](https://www.mongodb.com/docs/manual/reference/method/db.collection.updateOne/).
   """
@@ -12,12 +14,13 @@ defmodule AshMongoDB.WriteResult do
   alias Ash.Resource.Info
   alias AshMongoDB.Document
 
-  @derive {Inspect, except: [:previous_values]}
+  @derive {Inspect, except: [:previous_record, :previous_values]}
   defstruct [
     :operation,
     :outcome,
     :changed?,
     :changed_fields,
+    :previous_record,
     :previous_values,
     :matched_count,
     :modified_count,
@@ -40,7 +43,8 @@ defmodule AshMongoDB.WriteResult do
           operation: :create | :upsert | :update | :destroy,
           outcome: outcome(),
           changed?: boolean(),
-          changed_fields: [atom()],
+          changed_fields: [atom()] | nil,
+          previous_record: Ash.Resource.Record.t() | nil,
           previous_values: map() | nil,
           matched_count: 0 | 1,
           modified_count: 0 | 1,
@@ -84,17 +88,7 @@ defmodule AshMongoDB.WriteResult do
     hidden = AshMongoDB.WriteVisibility.mask(record, c)
     visible = Enum.reject(fields, &Map.has_key?(hidden, &1.name))
 
-    allowed = Spark.Dsl.Extension.get_opt(r, [:mongodb], :previous_values, [])
-
-    previous =
-      if before && allowed != [] do
-        for a <- visible,
-            a.name in allowed,
-            key = Document.field(r, a),
-            Map.has_key?(before, key),
-            into: %{},
-            do: {a.name, Document.cast(a, before[key])}
-      end
+    previous = before && snapshot(r, before, c, hidden)
 
     names = Enum.map(visible, & &1.name)
 
@@ -103,7 +97,7 @@ defmodule AshMongoDB.WriteResult do
       outcome: outcome,
       changed?: outcome not in [:unchanged, :skipped],
       changed_fields: names,
-      previous_values: previous,
+      previous_record: previous,
       matched_count: if(outcome == :inserted, do: 0, else: 1),
       modified_count: if(outcome == :updated, do: 1, else: 0),
       deleted_count: if(outcome == :deleted, do: 1, else: 0),
@@ -131,6 +125,71 @@ defmodule AshMongoDB.WriteResult do
     # the result in the adapter context, which survives that replacement.
     record = Ash.Resource.set_metadata(record, metadata)
     %{record | __meta__: %{record.__meta__ | context: %{ash_mongodb: result}}}
+  end
+
+  # Keep one attribute-only, already masked image. Never carry a changeset,
+  # relationship, prior write result or unfiltered BSON document into metadata.
+  defp snapshot(r, before, c, hidden) do
+    allowed = Spark.Dsl.Extension.get_opt(r, [:mongodb], :previous_values)
+
+    if allowed != [] do
+      attrs =
+        for a <- Info.attributes(r), into: %{} do
+          value =
+            cond do
+              Map.has_key?(hidden, a.name) ->
+                Map.fetch!(hidden, a.name)
+
+              is_list(allowed) and a.name not in allowed and !a.primary_key? ->
+                %Ash.NotLoaded{field: a.name, type: :attribute, resource: r}
+
+              true ->
+                Document.cast(a, before[Document.field(r, a)])
+            end
+
+          {a.name, value}
+        end
+
+      previous = struct(r, attrs) |> AshMongoDB.Collection.tag(c)
+
+      previous =
+        if c.to_tenant,
+          do: Ash.Resource.put_metadata(previous, :tenant, c.to_tenant),
+          else: previous
+
+      %{previous | __meta__: %{previous.__meta__ | state: :loaded, context: nil}}
+    end
+  end
+
+  # Respect any further restrictions Ash applied after the callback. In
+  # particular never copy a ForbiddenField.original_value into the snapshot.
+  defp restrict(nil, _), do: nil
+
+  defp restrict(previous, %r{} = record) do
+    Enum.reduce(Info.attributes(r), previous, fn %{name: field}, acc ->
+      case Map.fetch!(record, field) do
+        %Ash.ForbiddenField{} ->
+          Map.put(acc, field, %Ash.ForbiddenField{field: field, type: :attribute})
+
+        %Ash.NotLoaded{} = marker ->
+          Map.put(acc, field, marker)
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp values(nil, _), do: nil
+
+  defp values(%r{} = previous, fields) do
+    allowed = Spark.Dsl.Extension.get_opt(r, [:mongodb], :previous_values)
+
+    for field <- fields,
+        Ash.Resource.selected?(previous, field),
+        is_nil(allowed) or field in allowed,
+        into: %{},
+        do: {field, Map.fetch!(previous, field)}
   end
 
   defp inserted_id(r, record, names) do
@@ -186,8 +245,15 @@ defmodule AshMongoDB.WriteResult do
         result.changed_fields &&
           Enum.filter(result.changed_fields, &Ash.Resource.selected?(record, &1))
 
-      previous = result.previous_values && Map.take(result.previous_values, fields)
-      %{result | input_index: index, changed_fields: fields, previous_values: previous}
+      previous = restrict(result.previous_record, record)
+
+      %{
+        result
+        | input_index: index,
+          changed_fields: fields,
+          previous_record: previous,
+          previous_values: values(previous, fields)
+      }
     end
   end
 

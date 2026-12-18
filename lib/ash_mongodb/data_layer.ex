@@ -26,7 +26,7 @@ defmodule AshMongoDB.DataLayer do
   | `check_constraints` | Named document-local Ash expressions. See `AshMongoDB.Validator`. |
   | `validate_documents?` | Include JSON Schema in generated migrations. Defaults to false. |
   | `track_updates?` | Attach update metadata. Defaults to true. |
-  | `previous_values` | List of visible attributes whose prior values may appear in `AshMongoDB.WriteResult`. Defaults to none. |
+  | `previous_values` | Optional capture limit. Defaults to all visible selected attributes. An empty list disables previous records. |
   | `prefer_transaction?` | Prefer Ash transactions for actions. Defaults to true. |
   | `write_retry_seconds` | Nonnegative retry budget for adapter writes. Defaults to application configuration or zero. |
   | `references` | List of belongs-to relationships to check during writes. |
@@ -70,7 +70,7 @@ defmodule AshMongoDB.DataLayer do
       on_update: [type: :keyword_list, default: []],
       references: [type: {:list, :atom}, default: []],
       on_delete: [type: :keyword_list, default: []],
-      previous_values: [type: {:list, :atom}, default: []],
+      previous_values: [type: {:list, :atom}],
       ttl: [type: :keyword_list, default: []],
       wildcard_indexes: [type: :keyword_list, default: []],
       indexes: [type: {:list, :keyword_list}, default: []]
