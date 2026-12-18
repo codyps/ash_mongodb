@@ -22,6 +22,7 @@ defmodule TestDomain do
     resource(ScopedItem)
     resource(ArchivedAuthor)
     resource(AuditItem)
+    resource(PrivateAuditItem)
     resource(ReportItem)
     resource(Measurement)
     resource(VersionedPrice)
@@ -407,6 +408,43 @@ defmodule ArchivedAuthor do
   actions do
     default_accept(:*)
     defaults([:read, :create])
+  end
+end
+
+defmodule PrivateAuditItem do
+  use Ash.Resource,
+    domain: TestDomain,
+    data_layer: AshMongoDB.DataLayer,
+    authorizers: [Ash.Policy.Authorizer]
+
+  mongodb do
+    repo(TestRepo)
+    collection("private_audit_items")
+  end
+
+  attributes do
+    uuid_primary_key(:id)
+    attribute(:value, :integer, public?: true)
+    attribute(:internal, :string, default: "private-policy-marker")
+  end
+
+  actions do
+    default_accept(:*)
+    defaults([:read, :create, :update])
+  end
+
+  policies do
+    policy always() do
+      authorize_if(always())
+    end
+  end
+
+  field_policies do
+    private_fields(:hide)
+
+    field_policy :value do
+      authorize_if(always())
+    end
   end
 end
 

@@ -252,6 +252,26 @@ defmodule PreviousRecordTest do
     refute_bytes(destroyed, ["denied-guard", "denied-admin", "denied-condition"])
   end
 
+  test "explicit private_fields :hide applies even without an individual field policy" do
+    row = Ash.create!(PrivateAuditItem, %{value: 1}, authorize?: false)
+    assert row.internal == "private-policy-marker"
+    updated = Ash.update!(row, %{value: 2}, @auth)
+
+    [many] =
+      Ash.update_many!(
+        [{row.id, %{value: 3}}],
+        PrivateAuditItem,
+        :update,
+        [strategy: :atomic] ++ @bulk
+      ).records
+
+    for result <- [updated, many] do
+      assert %Ash.ForbiddenField{} = result.internal
+      assert %Ash.ForbiddenField{} = previous_record(result).internal
+      refute_bytes(result, ["private-policy-marker"])
+    end
+  end
+
   test "update_many selection also restricts the raw snapshot" do
     row = Ash.create!(AuditItem, @old, authorize?: false)
 

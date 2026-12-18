@@ -22,7 +22,7 @@ defmodule AshMongoDB.WriteVisibility do
     protected =
       if get_in(c.context, [:private, :authorize?]) == false,
         do: [],
-        else: Info.protected_fields(r)
+        else: protected_fields(r)
 
     missing = protected -- Map.keys(decisions)
     fallback = resolve_missing(record, c, missing)
@@ -47,6 +47,21 @@ defmodule AshMongoDB.WriteVisibility do
       end
 
     {mask, Map.take(mask, missing)}
+  end
+
+  # protected_fields/1 only lists fields named in policies. Ash can also
+  # restrict private attributes through the resource-wide private_fields option.
+  defp protected_fields(r) do
+    fields = Info.protected_fields(r)
+
+    if Ash.Policy.Authorizer in Info.authorizers(r) and
+         Ash.Policy.Info.private_fields_policy(r) != :show and
+         Ash.Policy.Info.field_policies(r) != [] do
+      private = for a <- Info.attributes(r), not a.public? and not a.primary_key?, do: a.name
+      Enum.uniq(fields ++ private)
+    else
+      fields
+    end
   end
 
   # Ash 3.42's heterogeneous update_many path does not attach field
