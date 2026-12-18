@@ -227,7 +227,8 @@ defmodule AshMongoDB.Analytics do
       is_nil(opts[:timeout]) and is_nil(opts[:context]) and
       q.load == [] and q.combination_of == [] and q.calculations == %{} and q.aggregates == %{} and
       q.before_action == [] and q.after_action == [] and q.authorize_results == [] and
-      q.before_transaction == [] and q.after_transaction == [] and q.around_transaction == [] and
+      q.before_transaction == [] and q.after_transaction == [] and
+      q.around_transaction in [[], [&AshMongoDB.WriteResult.after_load/2]] and
       is_nil(action.manual) and is_nil(action.modify_query) and !action.transaction? and
       !action.get? and action.preparations == [] and
       not match?(%{required?: true}, action.pagination) and

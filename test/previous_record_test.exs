@@ -224,4 +224,31 @@ defmodule PreviousRecordTest do
       ])
     end
   end
+
+  test "reauthorizing an unrestricted write with Ash.load also scrubs its stored context" do
+    original = Ash.create!(AuditItem, @old, authorize?: false)
+
+    writer =
+      Ash.update!(
+        original,
+        %{
+          guarded: "other-hidden",
+          restricted: "other-admin",
+          conditional: "other-condition",
+          secret: "ok"
+        },
+        authorize?: false
+      )
+
+    assert previous_record(writer).guarded == "denied-guard"
+    reader = Ash.load!(writer, [:guarded, :restricted, :conditional, :secret], @auth)
+    assert %Ash.ForbiddenField{} = reader.guarded
+    assert %Ash.ForbiddenField{} = previous_record(reader).guarded
+    assert previous_record(reader).secret == "old-sensitive"
+    assert reader.__meta__.context.ash_mongodb.changed_fields == [:secret]
+    refute_bytes(reader, ["denied-guard", "denied-admin", "denied-condition"])
+    assert previous_record(Ash.reload!(writer, @auth)) == nil
+    destroyed = Ash.destroy!(writer, [return_destroyed?: true] ++ @auth)
+    refute_bytes(destroyed, ["denied-guard", "denied-admin", "denied-condition"])
+  end
 end

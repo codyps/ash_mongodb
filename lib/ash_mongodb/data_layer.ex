@@ -186,6 +186,16 @@ defmodule AshMongoDB.DataLayer do
     do:
       feature in ~w(temporal composite_types calculate through_relationship update_many action_select multitenancy select distinct distinct_sort async_engine timeout bulk_upsert_return_skipped composite_primary_key read create update destroy upsert bulk_create update_query destroy_query changeset_filter required_error expr_error transact filter boolean_filter sort limit offset nested_expressions aggregate_filter aggregate_sort expression_calculation expression_calculation_sort)a
 
+  # Ash.load merges requested fields into an existing record after action
+  # hooks. The final read result can have stricter access than the original
+  # writer, so scrub retained metadata after that merge.
+  @impl Ash.DataLayer
+  def transform_query(query) do
+    if Info.authorizers(query.resource) == [],
+      do: query,
+      else: Ash.Query.around_transaction(query, &WriteResult.after_load/2)
+  end
+
   @impl Ash.DataLayer
   def resource_to_query(r, domain),
     do: %{

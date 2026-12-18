@@ -204,6 +204,30 @@ defmodule AshMongoDB.WriteResult do
   end
 
   @doc false
+  def after_load(query, run) do
+    case run.(query) do
+      {:ok, rows} when is_list(rows) -> {:ok, Enum.map(rows, &scrub/1)}
+      {:ok, rows, other} when is_list(rows) -> {:ok, Enum.map(rows, &scrub/1), other}
+      result -> result
+    end
+  end
+
+  defp scrub(%{__meta__: %{context: %{ash_mongodb: %__MODULE__{}} = context} = meta} = row) do
+    result = get(row)
+
+    context =
+      if result do
+        %{context | ash_mongodb: %{result | previous_values: nil}}
+      else
+        Map.delete(context, :ash_mongodb)
+      end
+
+    %{row | __meta__: %{meta | context: context}}
+  end
+
+  defp scrub(row), do: row
+
+  @doc false
   def get(record) do
     metadata = record.__metadata__ || %{}
 
